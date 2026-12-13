@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Literal
@@ -35,6 +36,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("meridian.api")
 
 _engine: TradingEngine | None = None
+_TICKER_RE = re.compile(r"^[A-Za-z0-9.\-]{1,12}$")
 
 
 def get_engine() -> TradingEngine:
@@ -363,6 +365,63 @@ async def get_graph_context(
         side=side,
         fear_greed_value=macro.fear_greed_value,
     )
+
+
+# ------------------------------------------------------------------
+# Institutional Equity Deep Research & Screener Endpoints
+# ------------------------------------------------------------------
+
+
+@app.get("/api/research/screener")
+async def get_equity_screener() -> dict[str, Any]:
+    engine = get_engine()
+    return {"items": engine.get_equity_screener()}
+
+
+@app.get("/api/research/{symbol}/report")
+async def get_deep_research_report(
+    symbol: str,
+    refresh: bool = Query(default=False),
+) -> Response:
+    sym = symbol.strip().upper()
+    if not _TICKER_RE.fullmatch(sym):
+        raise HTTPException(status_code=400, detail=f"Invalid ticker symbol: {symbol}")
+    engine = get_engine()
+    try:
+        resolved_sym, markdown = await engine.get_deep_research_report(
+            sym, force_refresh=refresh
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Deep research report failed for %s: %s", sym, exc)
+        raise HTTPException(status_code=502, detail=f"Deep research error: {exc}") from exc
+
+    return Response(
+        content=markdown,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{resolved_sym}_deep_research.md"'
+        },
+    )
+
+
+@app.get("/api/research/{symbol}")
+async def get_deep_research(
+    symbol: str,
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    sym = symbol.strip().upper()
+    if not _TICKER_RE.fullmatch(sym):
+        raise HTTPException(status_code=400, detail=f"Invalid ticker symbol: {symbol}")
+    engine = get_engine()
+    try:
+        return await engine.run_deep_research(sym, force_refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Deep research analysis failed for %s: %s", sym, exc)
+        raise HTTPException(status_code=502, detail=f"Deep research error: {exc}") from exc
 
 
 # ------------------------------------------------------------------

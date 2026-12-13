@@ -42,27 +42,31 @@
 
         <nav class="main-nav" aria-label="Primary workspace navigation">
           <button class="nav-tab active" data-view="desk" type="button">
-            <span data-icon="activity" data-icon-size="14"></span>
+            <span data-icon="activity" data-icon-size="13"></span>
             <span>Desk</span>
           </button>
+          <button class="nav-tab" data-view="research" type="button">
+            <span data-icon="fileSearch" data-icon-size="13"></span>
+            <span>Research</span>
+          </button>
           <button class="nav-tab" data-view="experiment" type="button">
-            <span data-icon="eye" data-icon-size="14"></span>
+            <span data-icon="eye" data-icon-size="13"></span>
             <span>Experiment</span>
           </button>
           <button class="nav-tab" data-view="news" type="button">
-            <span data-icon="newspaper" data-icon-size="14"></span>
+            <span data-icon="newspaper" data-icon-size="13"></span>
             <span>News</span>
           </button>
           <button class="nav-tab" data-view="swarm" type="button">
-            <span data-icon="layers" data-icon-size="14"></span>
+            <span data-icon="layers" data-icon-size="13"></span>
             <span>Swarm</span>
           </button>
           <button class="nav-tab" data-view="backtest" type="button">
-            <span data-icon="flask" data-icon-size="14"></span>
+            <span data-icon="flask" data-icon-size="13"></span>
             <span>Backtest</span>
           </button>
           <button class="nav-tab" data-view="ledger" type="button">
-            <span data-icon="bookOpen" data-icon-size="14"></span>
+            <span data-icon="bookOpen" data-icon-size="13"></span>
             <span>Ledger</span>
           </button>
         </nav>
@@ -117,12 +121,12 @@
         <div class="sidebar-header">
           <div class="sidebar-title-row">
             <span class="sidebar-title">Watchlist</span>
-            <span id="watchlist-count" class="sidebar-count">10 symbols</span>
+            <span id="watchlist-count" class="sidebar-count">14 symbols</span>
           </div>
           <div class="segmented-pills" role="tablist" aria-label="Asset class filter">
+            <button class="seg-pill" data-asset-filter="equity" type="button">Equities</button>
             <button class="seg-pill active" data-asset-filter="all" type="button">All</button>
             <button class="seg-pill" data-asset-filter="crypto" type="button">Crypto</button>
-            <button class="seg-pill" data-asset-filter="equity" type="button">Equities</button>
           </div>
           <div class="macro-strip" aria-label="Live macro telemetry">
             <span id="macro-eur-usd" class="macro-fx mono">EUR/USD 1.0800</span>
@@ -157,11 +161,12 @@
             <div class="sym-head-left">
               <div class="sym-identity">
                 <div class="sym-title-row">
-                  <span id="desk-symbol" class="sym-ticker">BTC-USD</span>
-                  <span id="desk-venue" class="badge">Coinbase · Kraken</span>
+                  <span id="desk-symbol" class="sym-ticker">NVDA</span>
+                  <span id="desk-session" class="badge">Closed</span>
+                  <span id="desk-venue" class="badge">Yahoo Finance</span>
                   <span id="desk-regime" class="badge gold">Evaluating</span>
                 </div>
-                <span id="desk-name" class="sym-full-name">Bitcoin</span>
+                <span id="desk-name" class="sym-full-name">NVIDIA</span>
               </div>
 
               <div class="sym-price-block">
@@ -504,6 +509,109 @@
         </section>
 
         <!-- ==============================================================
+             VIEW 2: INSTITUTIONAL EQUITY DEEP RESEARCH
+             ============================================================== -->
+        <section id="view-research" class="view-panel workspace-view">
+          <!-- Research Command Bar -->
+          <div class="panel research-cmd-panel">
+            <div class="research-cmd-top">
+              <div class="research-cmd-heading">
+                <span data-icon="fileSearch" data-icon-size="15" class="gold"></span>
+                <span class="panel-title">Institutional equity deep research</span>
+                <span class="panel-subtitle">SEC EDGAR audited financials · 1Y relative strength vs SPY · AI trade plan</span>
+              </div>
+              <div id="research-quick-pills" class="research-quick-pills" role="group" aria-label="Quick select equities">
+                <button class="research-pill active" data-research-ticker="NVDA" type="button">NVDA</button>
+                <button class="research-pill" data-research-ticker="AAPL" type="button">AAPL</button>
+                <button class="research-pill" data-research-ticker="MSFT" type="button">MSFT</button>
+                <button class="research-pill" data-research-ticker="AMZN" type="button">AMZN</button>
+                <button class="research-pill" data-research-ticker="META" type="button">META</button>
+                <button class="research-pill" data-research-ticker="TSLA" type="button">TSLA</button>
+                <button class="research-pill" data-research-ticker="AMD" type="button">AMD</button>
+                <button class="research-pill" data-research-ticker="ASML" type="button">ASML</button>
+                <button class="research-pill" data-research-ticker="SPY" type="button">SPY</button>
+                <button class="research-pill" data-research-ticker="QQQ" type="button">QQQ</button>
+              </div>
+            </div>
+
+            <form id="research-search-form" class="research-cmd-controls">
+              <div class="search-wrap research-search-wrap">
+                <span data-icon="search" data-icon-size="14"></span>
+                <input
+                  id="research-symbol-input"
+                  class="input mono research-ticker-input"
+                  type="text"
+                  maxlength="12"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Any US ticker (e.g. GOOGL, PLTR, JPM)..."
+                  aria-label="Custom US equity ticker"
+                />
+              </div>
+
+              <label class="research-refresh-toggle" for="research-force-refresh">
+                <input id="research-force-refresh" class="checkbox-pill" type="checkbox" />
+                <span>Force refresh</span>
+              </label>
+
+              <div class="research-cmd-actions">
+                <button id="btn-run-research" class="btn btn-primary" type="submit">
+                  <span data-icon="fileSearch" data-icon-size="14"></span>
+                  <span>Run deep research</span>
+                </button>
+                <button id="btn-export-research" class="btn" type="button">
+                  <span data-icon="download" data-icon-size="14"></span>
+                  <span>Export dossier (.md)</span>
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Live Equity Conviction Screener Strip -->
+          <div class="panel">
+            <div class="panel-header">
+              <div class="panel-title-stack">
+                <span class="panel-title">
+                  <span data-icon="target" data-icon-size="14"></span>
+                  <span>Live equity conviction screener</span>
+                </span>
+                <span id="research-screener-meta" class="panel-subtitle">10 core equities &amp; ETFs · Click any row to open deep dossier</span>
+              </div>
+              <button id="btn-refresh-screener" class="btn btn-sm" type="button">
+                <span data-icon="refresh" data-icon-size="13"></span>
+                <span>Refresh</span>
+              </button>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table compact-table research-screener-table">
+                <thead>
+                  <tr>
+                    <th>Ticker</th>
+                    <th>Company &amp; sector</th>
+                    <th class="right">Price</th>
+                    <th class="right">1D</th>
+                    <th class="right">Live alpha</th>
+                    <th>Regime</th>
+                    <th>Conviction</th>
+                    <th class="right">Rating</th>
+                  </tr>
+                </thead>
+                <tbody id="research-screener-tbody">
+                  <tr>
+                    <td colspan="8" class="empty-state">Loading live equity conviction screener.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Institutional Research Dossier Stage -->
+          <div id="research-dossier-container" class="research-dossier-stage">
+            <div class="panel empty-state">Select an equity or enter any US ticker to generate an institutional research dossier.</div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
              VIEW 2: EXPERIMENT (ALL-SEEING EYE COMMAND CENTER)
              ============================================================== -->
         <section id="view-experiment" class="view-panel workspace-view">
@@ -655,6 +763,29 @@
                   </div>
                   <div id="ai-theses-list" class="ai-theses-list">
                     <div class="empty-state" style="padding:18px 8px;">Awaiting live EV-gated AI evaluations.</div>
+                  </div>
+
+                  <!-- Temporal Knowledge Graph Memory Footer -->
+                  <div class="kg-memory-bar" aria-label="Temporal Knowledge Graph memory statistics">
+                    <div class="kg-memory-title">
+                      <span data-icon="network" data-icon-size="14" class="gold"></span>
+                      <span>Temporal Knowledge Graph</span>
+                      <span class="kg-memory-sub">Unlimited Graph-RAG memory</span>
+                    </div>
+                    <div class="kg-memory-stats">
+                      <div class="kg-stat">
+                        <span class="kg-stat-label">Nodes</span>
+                        <span id="kg-nodes" class="kg-stat-val mono">0</span>
+                      </div>
+                      <div class="kg-stat">
+                        <span class="kg-stat-label">Edges</span>
+                        <span id="kg-edges" class="kg-stat-val mono">0</span>
+                      </div>
+                      <div class="kg-stat">
+                        <span class="kg-stat-label">Distilled lessons</span>
+                        <span id="kg-lessons" class="kg-stat-val mono gold">0</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -888,6 +1019,13 @@
                   </label>
                   <label class="toggle-row">
                     <span class="toggle-label-group">
+                      <strong>Trade extended hours (Pre/Post)</strong>
+                      <span>Allow equity execution during US pre-market and after-hours sessions</span>
+                    </span>
+                    <input id="cfg-extended-hours" class="checkbox-pill" type="checkbox" checked />
+                  </label>
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
                       <strong>Trade equities when closed</strong>
                       <span>Allow simulated paper fills outside regular US market hours</span>
                     </span>
@@ -975,8 +1113,8 @@
               <select id="bt-timeframe" class="select mono">
                 <option value="1m">1m</option>
                 <option value="5m">5m</option>
-                <option value="15m" selected>15m</option>
-                <option value="1h">1h</option>
+                <option value="15m">15m</option>
+                <option value="1h" selected>1h</option>
               </select>
             </div>
             <div class="field">

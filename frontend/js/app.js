@@ -11,18 +11,25 @@ import { CandlestickChart, EquityCurveChart, BacktestChart } from './charts.js';
    ========================================================================== */
 
 const UNIVERSE = [
-  { symbol: 'BTC-USD', name: 'Bitcoin', asset_class: 'crypto', price_decimals: 2, qty_decimals: 5 },
-  { symbol: 'ETH-USD', name: 'Ethereum', asset_class: 'crypto', price_decimals: 2, qty_decimals: 4 },
-  { symbol: 'SOL-USD', name: 'Solana', asset_class: 'crypto', price_decimals: 2, qty_decimals: 3 },
-  { symbol: 'XRP-USD', name: 'XRP', asset_class: 'crypto', price_decimals: 4, qty_decimals: 1 },
-  { symbol: 'LINK-USD', name: 'Chainlink', asset_class: 'crypto', price_decimals: 3, qty_decimals: 2 },
-  { symbol: 'AVAX-USD', name: 'Avalanche', asset_class: 'crypto', price_decimals: 2, qty_decimals: 2 },
-  { symbol: 'NVDA', name: 'NVIDIA', asset_class: 'equity', price_decimals: 2, qty_decimals: 2 },
-  { symbol: 'AAPL', name: 'Apple', asset_class: 'equity', price_decimals: 2, qty_decimals: 2 },
-  { symbol: 'SPY', name: 'S&P 500 ETF', asset_class: 'equity', price_decimals: 2, qty_decimals: 2 },
-  { symbol: 'TSLA', name: 'Tesla', asset_class: 'equity', price_decimals: 2, qty_decimals: 2 },
+  // Primary US & European Institutional Equities & ETFs
+  { symbol: 'NVDA', name: 'NVIDIA', asset_class: 'equity', sector: 'Semiconductors & AI', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'AAPL', name: 'Apple', asset_class: 'equity', sector: 'Consumer Tech', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'MSFT', name: 'Microsoft', asset_class: 'equity', sector: 'Cloud & Enterprise AI', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'AMZN', name: 'Amazon', asset_class: 'equity', sector: 'Cloud & E-Commerce', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'META', name: 'Meta Platforms', asset_class: 'equity', sector: 'Digital Ads & AI', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'TSLA', name: 'Tesla', asset_class: 'equity', sector: 'EV & Autonomy', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'AMD', name: 'AMD', asset_class: 'equity', sector: 'Semiconductors', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'ASML', name: 'ASML Holding', asset_class: 'equity', sector: 'European Lithography', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'SPY', name: 'S&P 500 ETF', asset_class: 'equity', sector: 'US Broad Market', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'QQQ', name: 'Nasdaq-100 ETF', asset_class: 'equity', sector: 'US Tech Index', price_decimals: 2, qty_decimals: 3 },
+  // Secondary 24/7 Crypto Companion Markets
+  { symbol: 'BTC-USD', name: 'Bitcoin', asset_class: 'crypto', sector: 'Digital Store of Value', price_decimals: 2, qty_decimals: 5 },
+  { symbol: 'ETH-USD', name: 'Ethereum', asset_class: 'crypto', sector: 'Smart Contracts', price_decimals: 2, qty_decimals: 4 },
+  { symbol: 'SOL-USD', name: 'Solana', asset_class: 'crypto', sector: 'High-Throughput L1', price_decimals: 2, qty_decimals: 3 },
+  { symbol: 'LINK-USD', name: 'Chainlink', asset_class: 'crypto', sector: 'DeFi Infrastructure', price_decimals: 3, qty_decimals: 2 },
 ];
 
+const EQUITY_UNIVERSE = UNIVERSE.filter((s) => s.asset_class === 'equity');
 const SYMBOL_MAP = Object.fromEntries(UNIVERSE.map((s) => [s.symbol, s]));
 
 const AGENTS_META = [
@@ -42,7 +49,7 @@ const AGENTS_META = [
 const state = {
   activeView: 'desk',
   activeDock: 'positions',
-  selectedSymbol: 'BTC-USD',
+  selectedSymbol: 'NVDA',
   timeframe: '5m',
   assetFilter: 'all',
   overlays: { ema: true, vwap: true, bb: false },
@@ -61,6 +68,7 @@ const state = {
   risk: null,
   macro: null,
   aiBrain: null,
+  memoryGraph: null,
   experiment: null,
   auditLog: [],
   auditLoading: false,
@@ -81,6 +89,16 @@ const state = {
   indicators: {},
   orderbooks: {},
   orderbook: null,
+
+  // Institutional Equity Deep Research
+  researchSymbol: 'NVDA',
+  researchDossier: null,
+  researchLoading: false,
+  researchError: null,
+  researchInitialized: false,
+  researchRequestSeq: 0,
+  researchScreener: [],
+  researchScreenerLoading: false,
 
   // Interactive UI controls
   ticketSide: 'BUY',
@@ -400,6 +418,73 @@ function fmtAuditSummary(entry) {
   return keys.map((k) => `${k}: ${String(data[k])}`).join(' · ') || '--';
 }
 
+function fmtMarketSession(tick, spec) {
+  if (spec?.asset_class === 'crypto') {
+    return { label: '24/7', cls: 'badge pos' };
+  }
+  const raw = String(tick?.market_state || '').toUpperCase();
+  if (raw === 'REGULAR') return { label: 'Regular', cls: 'badge pos' };
+  if (raw === 'PRE' || raw === 'PREPRE' || raw === 'PREMARKET') {
+    return { label: 'Pre-mkt', cls: 'badge gold' };
+  }
+  if (raw === 'POST' || raw === 'POSTPOST' || raw === 'AFTERHOURS') {
+    return { label: 'After-hrs', cls: 'badge gold' };
+  }
+  if (raw === '24/7') return { label: '24/7', cls: 'badge pos' };
+  if (raw === 'CLOSED') return { label: 'Closed', cls: 'badge' };
+  if (tick?.market_open) return { label: 'Regular', cls: 'badge pos' };
+  return { label: 'Closed', cls: 'badge' };
+}
+
+function fmtCompactUsd(v) {
+  if (v === null || v === undefined || v === '') return '--';
+  const num = Number(v);
+  if (!Number.isFinite(num)) return '--';
+  const sign = num < 0 ? '-' : '';
+  const abs = Math.abs(num);
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`;
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(2)}`;
+}
+
+function fmtConvictionRating(rating) {
+  if (!rating) return 'Neutral';
+  const raw = String(rating).trim().toUpperCase().replaceAll(' ', '_');
+  const map = {
+    STRONG_BUY: 'Strong buy',
+    ACCUMULATE: 'Accumulate',
+    BUY: 'Accumulate',
+    OUTPERFORM: 'Accumulate',
+    NEUTRAL: 'Neutral',
+    HOLD: 'Neutral',
+    REDUCE: 'Reduce',
+    UNDERPERFORM: 'Reduce',
+    AVOID: 'Avoid',
+    SELL: 'Avoid',
+    STRONG_SELL: 'Avoid',
+  };
+  return map[raw] || String(rating);
+}
+
+function convictionRatingBadgeClass(rating) {
+  const label = fmtConvictionRating(rating).toLowerCase();
+  if (label === 'strong buy' || label === 'accumulate') return 'badge pos';
+  if (label === 'neutral') return 'badge gold';
+  if (label === 'reduce') return 'badge warn';
+  if (label === 'avoid') return 'badge neg';
+  return 'badge';
+}
+
+function pillarBarColor(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return 'var(--accent-gold)';
+  if (n >= 65) return 'var(--pos)';
+  if (n <= 38) return 'var(--neg)';
+  return 'var(--accent-gold)';
+}
+
 /* ==========================================================================
    Toast Notifications
    ========================================================================== */
@@ -510,7 +595,11 @@ function applySnapshot(snap) {
   if (snap.risk) state.risk = snap.risk;
   if (snap.macro || snap.macro_context) state.macro = snap.macro || snap.macro_context;
   if (snap.ai_brain || snap.ai_status) state.aiBrain = snap.ai_brain || snap.ai_status;
+  if (snap.memory_graph) state.memoryGraph = snap.memory_graph;
   if (snap.experiment || snap.experiment_status) state.experiment = snap.experiment || snap.experiment_status;
+  if (Array.isArray(snap.recent_audit_log) && snap.recent_audit_log.length) {
+    state.auditLog = snap.recent_audit_log;
+  }
   if (snap.ticks) state.ticks = snap.ticks;
   if (snap.signals) state.signals = snap.signals;
   if (snap.sentiments) state.sentiments = snap.sentiments;
@@ -766,6 +855,155 @@ async function downloadExperimentReport(format) {
 }
 
 /* ==========================================================================
+   API Actions: Institutional Equity Deep Research
+   ========================================================================== */
+
+async function fetchResearchScreener() {
+  state.researchScreenerLoading = true;
+  try {
+    const res = await apiGet('/api/research/screener');
+    const items = Array.isArray(res) ? res : res?.items || res?.equities || [];
+    if (Array.isArray(items) && items.length) {
+      state.researchScreener = items;
+    }
+  } catch {
+    // Graceful fallback: live state.ticks + state.signals hydrate the screener automatically
+  } finally {
+    state.researchScreenerLoading = false;
+    if (state.activeView === 'research') renderResearchScreener();
+  }
+}
+
+async function fetchResearchDossier(symbol, forceRefresh = false) {
+  const sym = String(symbol || state.researchSymbol || 'NVDA').trim().toUpperCase();
+  if (!sym) {
+    showToast('Enter a valid US equity ticker symbol.', 'error');
+    return;
+  }
+
+  state.researchSymbol = sym;
+  state.researchLoading = true;
+  state.researchError = null;
+  state.researchInitialized = true;
+  const reqId = ++state.researchRequestSeq;
+
+  const inputEl = document.getElementById('research-symbol-input');
+  if (inputEl && document.activeElement !== inputEl) {
+    inputEl.value = sym;
+  }
+
+  const runBtn = document.getElementById('btn-run-research');
+  if (runBtn) {
+    runBtn.disabled = true;
+    runBtn.innerHTML = `${icon('refresh', 14)}<span>Analyzing ${escapeHtml(sym)}...</span>`;
+  }
+
+  renderResearchQuickPills();
+  renderResearchScreener();
+  renderResearchDossier();
+
+  try {
+    const qs = forceRefresh ? '?refresh=true' : '';
+    const data = await apiGet(`/api/research/${encodeURIComponent(sym)}${qs}`);
+    if (reqId !== state.researchRequestSeq) return;
+    state.researchDossier = data;
+    state.researchError = null;
+    if (forceRefresh) {
+      showToast(`Refreshed institutional research dossier for ${sym}.`, 'success');
+    }
+  } catch (err) {
+    if (reqId !== state.researchRequestSeq) return;
+    state.researchError = err?.message || `Unable to fetch research dossier for ${sym}.`;
+    showToast(`Deep research failed for ${sym}: ${state.researchError}`, 'error');
+  } finally {
+    if (reqId === state.researchRequestSeq) {
+      state.researchLoading = false;
+      if (runBtn) {
+        runBtn.disabled = false;
+        runBtn.innerHTML = `${icon('fileSearch', 14)}<span>Run deep research</span>`;
+      }
+      renderResearchDossier();
+    }
+  }
+}
+
+function buildFallbackMarkdownDossier(raw) {
+  const d = normalizeResearchDossier(raw);
+  const lines = [
+    `# Meridian Institutional Equity Research Dossier — ${d.symbol} (${d.companyName})`,
+    '',
+    `- **Sector:** ${d.sector}`,
+    `- **Live Price:** $${fmtNum(d.price, 2)} (${fmtPct(d.change1dPct)})`,
+    `- **Overall Conviction:** ${Math.round(d.convictionScore)}/100 (${d.rating})`,
+    '',
+    '## Pillar Scores',
+    `- Fundamental quality: ${Math.round(d.pillars.fundamental)}/100`,
+    `- Momentum vs SPY: ${Math.round(d.pillars.momentum)}/100`,
+    `- Catalyst sentiment: ${Math.round(d.pillars.sentiment)}/100`,
+    `- Risk discipline: ${Math.round(d.pillars.risk)}/100`,
+    '',
+    '## Bull Case',
+    ...(d.bullCase.length ? d.bullCase.map((b) => `- ${b}`) : ['- N/A']),
+    '',
+    '## Bear Case',
+    ...(d.bearCase.length ? d.bearCase.map((b) => `- ${b}`) : ['- N/A']),
+    '',
+    '## Actionable €5,000 Trade Plan',
+    `- Bias: ${d.plan.bias}`,
+    `- Entry Zone: ${d.plan.entryZone}`,
+    `- Invalidation SL: ${d.plan.stopLoss}`,
+    `- Target 1: ${d.plan.target1}`,
+    `- Target 2: ${d.plan.target2}`,
+    `- R:R Ratio: ${d.plan.rrRatio}`,
+    `- Suggested Allocation: ${d.plan.allocationEur}`,
+  ];
+  return lines.join('\n');
+}
+
+async function exportResearchDossier() {
+  const sym = String(state.researchSymbol || 'NVDA').trim().toUpperCase();
+  const forceRefresh = Boolean(document.getElementById('research-force-refresh')?.checked);
+  const btn = document.getElementById('btn-export-research');
+  if (btn) btn.disabled = true;
+
+  try {
+    let mdText = null;
+    try {
+      const qs = forceRefresh ? '?refresh=true' : '';
+      const res = await fetch(`/api/research/${encodeURIComponent(sym)}/report${qs}`);
+      if (res.ok) {
+        mdText = await res.text();
+      }
+    } catch {
+      // Fall through to client-side dossier export if available
+    }
+
+    if (!mdText) {
+      if (state.researchDossier) {
+        mdText = buildFallbackMarkdownDossier(state.researchDossier);
+      } else {
+        throw new Error('Run deep research first before exporting.');
+      }
+    }
+
+    const blob = new Blob([mdText], { type: 'text/markdown;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sym}_deep_research.md`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${sym} institutional research dossier (.md).`, 'success');
+  } catch (err) {
+    showToast(`Export failed: ${err.message}`, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+/* ==========================================================================
    Rendering: Top Telemetry Rail
    ========================================================================== */
 
@@ -849,20 +1087,70 @@ function renderMacroStrip() {
     const rawVal = macro?.fear_greed_value;
     if (rawVal !== undefined && rawVal !== null && Number.isFinite(Number(rawVal))) {
       const val = Math.round(Number(rawVal));
-      const label =
+      const rawLabel =
         macro?.fear_greed_label ||
         (val < 25 ? 'Extreme Fear' : val > 75 ? 'Extreme Greed' : 'Neutral');
+      const shortLabel = rawLabel
+        .replace('Extreme Fear', 'Ext. Fear')
+        .replace('Extreme Greed', 'Ext. Greed');
       const cls = val < 25 ? 'fear' : val > 75 ? 'greed' : 'neutral';
       fngEl.className = `macro-fng-pill ${cls} mono`;
-      fngEl.textContent = `F&G ${val} · ${label}`;
+      fngEl.textContent = `F&G ${val} · ${shortLabel}`;
       const delta = Number(macro?.fear_greed_delta_24h || 0);
       const breadth = Number(macro?.crypto_breadth_pct ?? 50);
-      fngEl.title = `Fear & Greed ${val} (${delta >= 0 ? '+' : ''}${delta} 24h) · Crypto breadth ${breadth.toFixed(0)}%`;
+      fngEl.title = `Fear & Greed ${val} (${rawLabel}, ${delta >= 0 ? '+' : ''}${delta} 24h) · Crypto breadth ${breadth.toFixed(0)}%`;
     } else {
       fngEl.className = 'macro-fng-pill neutral mono';
       fngEl.textContent = 'F&G -- · Neutral';
     }
   }
+}
+
+function renderWatchlistRow(spec, openSyms) {
+  const tick = state.ticks[spec.symbol];
+  const sig = state.signals[spec.symbol];
+  const active = spec.symbol === state.selectedSymbol;
+  const hasPos = openSyms.has(spec.symbol);
+
+  const priceText = tick ? fmtPrice(spec.symbol, tick.price) : '--';
+  const chg = tick ? Number(tick.change_24h_pct) : null;
+  const chgText = chg !== null && Number.isFinite(chg) ? fmtPct(chg, true, 2) : '--';
+  const chgCls = chg !== null ? signClass(chg) : 'muted';
+  const regimeText = sig ? fmtRegime(sig.regime) : 'Waiting';
+
+  const score = sig ? Number(sig.composite_score || 0) : 0;
+  const clamped = Math.max(-100, Math.min(100, score));
+  const pct = Math.abs(clamped) / 2; // 0..50% from center
+  const leftPct = clamped >= 0 ? 50 : 50 - pct;
+  const barColor =
+    clamped >= 15 ? 'var(--pos)' : clamped <= -15 ? 'var(--neg)' : 'var(--accent-gold)';
+  const scoreText = `${score > 0 ? '+' : ''}${Math.round(score)}`;
+
+  return `
+    <button class="watch-row${active ? ' active' : ''}" data-symbol="${spec.symbol}" type="button">
+      <div class="watch-top">
+        <span class="watch-symbol-wrap">
+          <span class="watch-symbol">${spec.symbol}</span>
+          ${hasPos ? '<span class="watch-pos-dot" title="Open position"></span>' : ''}
+        </span>
+        <span class="watch-price">${priceText}</span>
+      </div>
+      <div class="watch-mid">
+        <span class="watch-name">${escapeHtml(spec.name)}</span>
+        <span class="watch-chg ${chgCls}">${chgText}</span>
+      </div>
+      <div class="watch-bottom">
+        <span class="watch-regime">${escapeHtml(regimeText)}</span>
+        <span class="mini-alpha-wrap">
+          <span class="mini-alpha-track">
+            <span class="mini-alpha-mid"></span>
+            <span class="mini-alpha-fill" style="left:${leftPct}%;width:${pct}%;background-color:${barColor};"></span>
+          </span>
+          <span class="mini-alpha-num ${score > 12 ? 'pos' : score < -12 ? 'neg' : ''}">${scoreText}</span>
+        </span>
+      </div>
+    </button>
+  `;
 }
 
 function renderWatchlist() {
@@ -882,54 +1170,26 @@ function renderWatchlist() {
     countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'symbol' : 'symbols'}`;
   }
 
-  container.innerHTML = filtered
-    .map((spec) => {
-      const tick = state.ticks[spec.symbol];
-      const sig = state.signals[spec.symbol];
-      const active = spec.symbol === state.selectedSymbol;
-      const hasPos = openSyms.has(spec.symbol);
-
-      const priceText = tick ? fmtPrice(spec.symbol, tick.price) : '--';
-      const chg = tick ? Number(tick.change_24h_pct) : null;
-      const chgText = chg !== null && Number.isFinite(chg) ? fmtPct(chg, true, 2) : '--';
-      const chgCls = chg !== null ? signClass(chg) : 'muted';
-      const regimeText = sig ? fmtRegime(sig.regime) : 'Waiting';
-
-      const score = sig ? Number(sig.composite_score || 0) : 0;
-      const clamped = Math.max(-100, Math.min(100, score));
-      const pct = Math.abs(clamped) / 2; // 0..50% from center
-      const leftPct = clamped >= 0 ? 50 : 50 - pct;
-      const barColor =
-        clamped >= 15 ? 'var(--pos)' : clamped <= -15 ? 'var(--neg)' : 'var(--accent-gold)';
-      const scoreText = `${score > 0 ? '+' : ''}${Math.round(score)}`;
-
-      return `
-        <button class="watch-row${active ? ' active' : ''}" data-symbol="${spec.symbol}" type="button">
-          <div class="watch-top">
-            <span class="watch-symbol-wrap">
-              <span class="watch-symbol">${spec.symbol}</span>
-              ${hasPos ? '<span class="watch-pos-dot" title="Open position"></span>' : ''}
-            </span>
-            <span class="watch-price">${priceText}</span>
-          </div>
-          <div class="watch-mid">
-            <span class="watch-name">${escapeHtml(spec.name)}</span>
-            <span class="watch-chg ${chgCls}">${chgText}</span>
-          </div>
-          <div class="watch-bottom">
-            <span class="watch-regime">${escapeHtml(regimeText)}</span>
-            <span class="mini-alpha-wrap">
-              <span class="mini-alpha-track">
-                <span class="mini-alpha-mid"></span>
-                <span class="mini-alpha-fill" style="left:${leftPct}%;width:${pct}%;background-color:${barColor};"></span>
-              </span>
-              <span class="mini-alpha-num ${score > 12 ? 'pos' : score < -12 ? 'neg' : ''}">${scoreText}</span>
-            </span>
-          </div>
-        </button>
-      `;
-    })
-    .join('');
+  if (state.assetFilter === 'all') {
+    const equities = filtered.filter((s) => s.asset_class === 'equity');
+    const cryptos = filtered.filter((s) => s.asset_class === 'crypto');
+    const sections = [];
+    if (equities.length) {
+      sections.push(
+        `<div class="watch-group-header"><span>Equities &amp; ETFs</span><span class="watch-group-count">${equities.length}</span></div>`
+      );
+      sections.push(equities.map((spec) => renderWatchlistRow(spec, openSyms)).join(''));
+    }
+    if (cryptos.length) {
+      sections.push(
+        `<div class="watch-group-header"><span>Crypto · 24/7</span><span class="watch-group-count">${cryptos.length}</span></div>`
+      );
+      sections.push(cryptos.map((spec) => renderWatchlistRow(spec, openSyms)).join(''));
+    }
+    container.innerHTML = sections.join('');
+  } else {
+    container.innerHTML = filtered.map((spec) => renderWatchlistRow(spec, openSyms)).join('');
+  }
 
   // Sidebar bottom equity card
   const m = state.metrics;
@@ -953,11 +1213,12 @@ function renderWatchlist() {
 
 function renderLiveDeskHeader() {
   const sym = state.selectedSymbol;
-  const spec = SYMBOL_MAP[sym] || { symbol: sym, name: sym, asset_class: 'crypto' };
+  const spec = SYMBOL_MAP[sym] || { symbol: sym, name: sym, asset_class: 'equity' };
   const tick = state.ticks[sym];
   const sig = state.signals[sym];
 
   const elSym = document.getElementById('desk-symbol');
+  const elSession = document.getElementById('desk-session');
   const elName = document.getElementById('desk-name');
   const elVenue = document.getElementById('desk-venue');
   const elRegime = document.getElementById('desk-regime');
@@ -968,7 +1229,13 @@ function renderLiveDeskHeader() {
   const elRange = document.getElementById('desk-range');
 
   if (elSym) elSym.textContent = spec.symbol;
-  if (elName) elName.textContent = spec.name;
+  if (elName) elName.textContent = spec.sector ? `${spec.name} · ${spec.sector}` : spec.name;
+
+  if (elSession) {
+    const sess = fmtMarketSession(tick, spec);
+    elSession.className = sess.cls;
+    elSession.textContent = sess.label;
+  }
 
   if (elVenue) {
     if (tick?.venue) {
@@ -976,7 +1243,7 @@ function renderLiveDeskHeader() {
         ? `${tick.venue} · Cross-venue`
         : tick.venue;
     } else {
-      elVenue.textContent = spec.asset_class === 'crypto' ? 'Coinbase · Kraken' : 'Yahoo';
+      elVenue.textContent = spec.asset_class === 'crypto' ? 'Coinbase · Kraken' : 'Yahoo Finance';
     }
   }
 
@@ -1458,7 +1725,901 @@ function updateOrderTicketPreview() {
 }
 
 /* ==========================================================================
-   Rendering: View 2 — Experiment (All-Seeing Eye Command Center)
+   Rendering: View 2 — Institutional Equity Deep Research
+   ========================================================================== */
+
+function renderResearchQuickPills() {
+  const activeSym = String(state.researchSymbol || 'NVDA').toUpperCase();
+  document.querySelectorAll('#research-quick-pills [data-research-ticker]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.researchTicker === activeSym);
+  });
+}
+
+function renderResearchScreener() {
+  const tbody = document.getElementById('research-screener-tbody');
+  const metaEl = document.getElementById('research-screener-meta');
+  if (!tbody) return;
+
+  // Merge API screener items with live ticks & signals so screener is always live
+  const bySym = new Map();
+  for (const spec of EQUITY_UNIVERSE) {
+    const tick = state.ticks[spec.symbol];
+    const sig = state.signals[spec.symbol];
+    bySym.set(spec.symbol, {
+      symbol: spec.symbol,
+      name: spec.name,
+      sector: spec.sector,
+      price: tick?.price ?? sig?.target_entry ?? null,
+      change_24h_pct: tick?.change_24h_pct ?? null,
+      market_state: tick?.market_state || (tick?.market_open ? 'REGULAR' : 'CLOSED'),
+      regime: sig?.regime || null,
+      composite_score: sig?.composite_score ?? 0,
+      htf_bias: sig?.htf_bias ?? 0,
+      expected_edge_bps: sig?.expected_edge_bps ?? 0,
+      ai_verdict: sig?.ai_verdict || 'HOLD',
+      action: sig?.action || 'HOLD',
+    });
+  }
+
+  for (const item of state.researchScreener || []) {
+    if (!item?.symbol) continue;
+    const prev = bySym.get(item.symbol) || {};
+    const tick = state.ticks[item.symbol];
+    const sig = state.signals[item.symbol];
+    bySym.set(item.symbol, {
+      ...prev,
+      ...item,
+      price: tick?.price ?? item.price ?? prev.price,
+      change_24h_pct: tick?.change_24h_pct ?? item.change_24h_pct ?? prev.change_24h_pct,
+      composite_score: sig?.composite_score ?? item.composite_score ?? prev.composite_score ?? 0,
+      regime: sig?.regime ?? item.regime ?? prev.regime,
+      action: sig?.action ?? item.action ?? prev.action ?? 'HOLD',
+    });
+  }
+
+  const rows = [...bySym.values()].sort(
+    (a, b) => Math.abs(Number(b.composite_score || 0)) - Math.abs(Number(a.composite_score || 0))
+  );
+
+  if (metaEl) {
+    metaEl.textContent = `${rows.length} institutional equities & ETFs · Click any row to load deep dossier`;
+  }
+
+  const activeSym = String(state.researchSymbol || '').toUpperCase();
+  tbody.innerHTML = rows
+    .map((r) => {
+      const score = Number(r.composite_score || 0);
+      const convPct = Math.max(
+        0,
+        Math.min(100, Number(r.conviction_score ?? Math.round(50 + score * 0.5)))
+      );
+      const ratingText = r.rating
+        ? fmtConvictionRating(r.rating)
+        : fmtSignalAction(r.action || 'HOLD');
+      const ratingCls = r.rating
+        ? convictionRatingBadgeClass(r.rating)
+        : signalBadgeClass(r.action || 'HOLD');
+      const barColor = pillarBarColor(convPct);
+      const isSelected = r.symbol === activeSym;
+      const chg = r.change_24h_pct;
+
+      return `
+        <tr class="${isSelected ? 'active-row' : ''}" data-screener-symbol="${escapeHtml(r.symbol)}">
+          <td class="mono"><strong>${escapeHtml(r.symbol)}</strong></td>
+          <td>
+            <div class="screener-company-cell">
+              <span>${escapeHtml(r.name || r.symbol)}</span>
+              ${r.sector ? `<span class="screener-sector-sub">${escapeHtml(r.sector)}</span>` : ''}
+            </div>
+          </td>
+          <td class="right mono">${Number.isFinite(Number(r.price)) && Number(r.price) > 0 ? `$${fmtNum(r.price, 2)}` : '--'}</td>
+          <td class="right mono ${chg !== null && chg !== undefined ? signClass(chg) : 'muted'}">${chg !== null && chg !== undefined ? fmtPct(chg) : '--'}</td>
+          <td class="right mono ${score >= 15 ? 'pos' : score <= -15 ? 'neg' : 'secondary'}">${score > 0 ? '+' : ''}${score.toFixed(1)}</td>
+          <td><span class="${regimeBadgeClass(r.regime)}">${fmtRegime(r.regime)}</span></td>
+          <td>
+            <span class="bayes-win-wrap" style="justify-content:flex-start;">
+              <span class="mono" style="min-width:28px;">${Math.round(convPct)}</span>
+              <span class="bayes-bar-track">
+                <span class="bayes-bar-fill" style="width:${convPct.toFixed(0)}%;background-color:${barColor};"></span>
+              </span>
+            </span>
+          </td>
+          <td class="right"><span class="${ratingCls}">${escapeHtml(ratingText)}</span></td>
+        </tr>
+      `;
+    })
+    .join('');
+}
+
+function normalizeResearchDossier(raw) {
+  const r = raw || {};
+  const sym = String(r.symbol || r.ticker || state.researchSymbol || 'NVDA').toUpperCase();
+  const spec = SYMBOL_MAP[sym];
+  const tick = state.ticks[sym];
+  const md = r.market_data || r.market || r.quote || {};
+  const q = r.quant_metrics || r.quant || r.performance || r.returns || {};
+  const tech = r.technicals || r.technical || {};
+  const sec = r.sec_fundamentals || r.sec_edgar || r.fundamentals || r.financials || {};
+  const secM = sec.metrics || sec;
+  const pillarsRaw = r.pillars || r.pillar_scores || r.scores || {};
+  const planRaw = r.trade_plan || r.actionable_plan || r.plan || r.position_plan || {};
+
+  const numOrNull = (...vals) => {
+    for (const v of vals) {
+      if (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v))) {
+        return Number(v);
+      }
+    }
+    return null;
+  };
+
+  const price = numOrNull(md.current_price, r.price, r.current_price, tech.price, tick?.price) ?? 0;
+  const change1dPct = numOrNull(
+    md.change_1d_pct,
+    r.change_1d_pct,
+    r.change_24h_pct,
+    q.ret_1d,
+    q['1d'],
+    tick?.change_24h_pct
+  );
+
+  const low52w = numOrNull(q.low_52w, r.week_52_low, r.low_52w, tech.low_52w, r.range_52w?.low);
+  const high52w = numOrNull(q.high_52w, r.week_52_high, r.high_52w, tech.high_52w, r.range_52w?.high);
+  let pos52w = numOrNull(
+    q.range_52w_pct,
+    r.week_52_position_pct,
+    r.position_in_52w_pct,
+    r.range_52w?.position_pct,
+    tech.position_in_52w_pct
+  );
+  if (pos52w === null && low52w !== null && high52w !== null && high52w > low52w && price > 0) {
+    pos52w = ((price - low52w) / (high52w - low52w)) * 100;
+  }
+
+  const getPillar = (keys, fallback = 50) => {
+    for (const k of keys) {
+      const val = pillarsRaw[k];
+      if (val !== undefined && val !== null) {
+        if (typeof val === 'object' && Number.isFinite(Number(val.score))) return Number(val.score);
+        if (Number.isFinite(Number(val))) return Number(val);
+      }
+    }
+    return fallback;
+  };
+
+  const pillars = {
+    fundamental: getPillar(['fundamental_quality', 'fundamentals', 'fundamental', 'quality'], 50),
+    momentum: getPillar(['momentum_rs', 'momentum_vs_spy', 'momentum', 'technical_momentum', 'relative_strength'], 50),
+    sentiment: getPillar(['catalyst_sentiment', 'sentiment', 'catalysts', 'news_sentiment'], 50),
+    risk: getPillar(['risk_discipline', 'risk', 'risk_profile'], 50),
+  };
+
+  const convictionScore =
+    numOrNull(r.overall_score, r.conviction_score, r.score, r.conviction?.score) ??
+    Math.round((pillars.fundamental + pillars.momentum + pillars.sentiment + pillars.risk) / 4);
+
+  const rating = fmtConvictionRating(
+    r.rating || r.conviction_rating || r.recommendation || r.conviction?.rating || 'Neutral'
+  );
+
+  const instType = String(md.instrument_type || sec.asset_classification || '').toUpperCase();
+  const isEtf = Boolean(
+    r.is_etf ??
+      sec.is_etf ??
+      (instType.includes('ETF') || instType.includes('INDEX') || ['SPY', 'QQQ', 'IWM', 'DIA', 'VTI', 'VOO'].includes(sym))
+  );
+
+  // Multi-horizon performance rows
+  const horizons = [
+    { key: '1D', ret: numOrNull(md.change_1d_pct, q.ret_1d, q['1d'], change1dPct), alpha: numOrNull(q.alpha_vs_spy_1d) },
+    { key: '5D', ret: numOrNull(q.ret_5d, q['5d'], q.ret_5d_pct), alpha: numOrNull(q.alpha_vs_spy_5d) },
+    { key: '1M', ret: numOrNull(q.ret_1m, q['1m'], q.ret_1m_pct), alpha: numOrNull(q.alpha_vs_spy_1m, r.alpha_1m_pct) },
+    { key: '3M', ret: numOrNull(q.ret_3m, q['3m'], q.ret_3m_pct), alpha: numOrNull(q.alpha_vs_spy_3m, r.alpha_3m_pct) },
+    { key: '6M', ret: numOrNull(q.ret_6m, q['6m'], q.ret_6m_pct), alpha: numOrNull(q.alpha_vs_spy_6m, r.alpha_6m_pct) },
+    { key: '1Y', ret: numOrNull(q.ret_1y, q['1y'], q.ret_1y_pct), alpha: numOrNull(q.alpha_vs_spy_1y, r.alpha_1y_pct) },
+  ];
+
+  // MTF alignment (15m, 1h, 1d)
+  const rawMtf = r.mtf_matrix || tech.mtf_matrix || r.mtf_alignment || r.mtf || {};
+  const mtfList = ['15m', '1h', '1d'].map((tf) => {
+    let entry = null;
+    if (Array.isArray(rawMtf)) {
+      entry = rawMtf.find((x) => String(x?.timeframe || x?.tf || '').toLowerCase() === tf);
+    } else if (rawMtf && typeof rawMtf === 'object') {
+      entry = rawMtf[tf] || rawMtf[tf.toUpperCase()] || null;
+    }
+    return {
+      tf,
+      trend: entry?.trend || entry?.bias || entry?.direction || entry?.regime || 'Neutral',
+      rsi: numOrNull(entry?.rsi, entry?.rsi_14),
+      ema21Dist: numOrNull(entry?.ema_21_dist_pct, entry?.ema21_dist_pct, entry?.dist_ema21_pct, entry?.vs_ema21_pct),
+    };
+  });
+
+  // SEC filings list
+  const rawFilings = sec.filings || sec.recent_filings || r.filings || r.sec_filings || [];
+  const filings = (Array.isArray(rawFilings) ? rawFilings : []).map((f) => ({
+    form: f.form || f.form_type || f.type || 'Filing',
+    date: f.filing_date || f.date || f.filed_at || '--',
+    desc: f.description || f.title || f.primary_doc_description || f.form || 'SEC filing',
+    url: f.url || f.sec_url || f.document_url || f.link || 'https://www.sec.gov/edgar/searchedgar/companysearch',
+  }));
+
+  // Trade plan formatting
+  let entryZoneStr = '--';
+  if (typeof planRaw.entry_zone === 'string' && planRaw.entry_zone.trim()) {
+    entryZoneStr = planRaw.entry_zone;
+  } else if (Array.isArray(planRaw.entry_zone) && planRaw.entry_zone.length >= 2) {
+    entryZoneStr = `$${fmtNum(planRaw.entry_zone[0], 2)} – $${fmtNum(planRaw.entry_zone[1], 2)}`;
+  } else if (
+    numOrNull(planRaw.entry_zone_low, planRaw.entry_low) !== null &&
+    numOrNull(planRaw.entry_zone_high, planRaw.entry_high) !== null
+  ) {
+    entryZoneStr = `$${fmtNum(numOrNull(planRaw.entry_zone_low, planRaw.entry_low), 2)} – $${fmtNum(numOrNull(planRaw.entry_zone_high, planRaw.entry_high), 2)}`;
+  } else if (numOrNull(planRaw.entry_price, planRaw.entry) !== null) {
+    entryZoneStr = `$${fmtNum(numOrNull(planRaw.entry_price, planRaw.entry), 2)}`;
+  }
+
+  const slVal = numOrNull(planRaw.invalidation_stop, planRaw.stop_loss, planRaw.invalidation_sl, planRaw.sl);
+  const tp1Val = numOrNull(planRaw.target_1, planRaw.tp1, planRaw.take_profit_1);
+  const tp2Val = numOrNull(planRaw.target_2, planRaw.tp2, planRaw.take_profit_2);
+  const rrVal = numOrNull(planRaw.risk_reward_ratio, planRaw.rr_ratio, planRaw.risk_reward);
+  const allocEur = numOrNull(
+    planRaw.suggested_eur_allocation,
+    planRaw.suggested_allocation_eur,
+    planRaw.allocation_eur,
+    planRaw.position_size_eur,
+    planRaw.notional_eur
+  );
+  const navBasis = numOrNull(planRaw.nav_eur_basis, state.metrics?.nav, 5000);
+  const allocPct = numOrNull(
+    planRaw.allocation_pct,
+    planRaw.weight_pct,
+    allocEur !== null && navBasis > 0 ? (allocEur / navBasis) * 100 : null
+  );
+
+  const bullRaw = r.bull_case || r.bull_points || r.thesis?.bull_case || [];
+  const bearRaw = r.bear_case || r.bear_points || r.thesis?.bear_case || [];
+
+  const newsRaw = Array.isArray(r.news)
+    ? r.news
+    : r.news?.recent_headlines || r.catalysts || r.headlines || r.ticker_news || [];
+
+  return {
+    symbol: sym,
+    companyName: r.company_name || md.company_name || sec.company_name || sec.entity_name || spec?.name || sym,
+    sector: r.sector || md.sector || spec?.sector || (isEtf ? 'Index ETF' : sec.sic_description || 'US Equity'),
+    cik: sec.cik || r.cik || null,
+    sicDesc: sec.sic_description || r.sic_description || r.industry || null,
+    isEtf,
+    price,
+    change1dPct,
+    generatedAt: r.generated_at || r.timestamp || r.analyzed_at || null,
+    cached: Boolean(r.cached),
+    convictionScore,
+    rating,
+    low52w,
+    high52w,
+    pos52w,
+    pillars,
+    horizons,
+    risk: {
+      beta: numOrNull(q.beta_vs_spy, q.beta, r.beta_vs_spy),
+      sharpe1y: numOrNull(q.sharpe_1y, q.sharpe_ratio_1y, q.sharpe),
+      annVol: numOrNull(q.annualized_vol_pct, q.annualized_volatility_pct, q.volatility_1y_pct),
+      maxDd1y: numOrNull(q.max_drawdown_1y_pct, q.max_dd_1y_pct, q.max_drawdown_pct),
+      volSurge: numOrNull(q.volume_surge_ratio, q.volume_surge, tech.volume_surge_ratio),
+      support: numOrNull(tech.support_20d, tech.support_level, tech.support, q.support_20d),
+      resistance: numOrNull(tech.resistance_20d, tech.resistance_60d, tech.resistance_level, tech.resistance),
+    },
+    mtfList,
+    fundamentals: {
+      marketCap: numOrNull(secM.market_cap_usd, secM.market_cap, r.market_cap),
+      trailingPe: numOrNull(secM.trailing_pe, secM.pe_ratio, secM.pe_ttm, r.trailing_pe),
+      revenue: numOrNull(secM.revenue, secM.revenue_latest, secM.revenue_ttm),
+      revenueYoY: numOrNull(secM.revenue_yoy_growth_pct, secM.revenue_yoy_pct, secM.rev_yoy_pct),
+      netIncome: numOrNull(secM.net_income, secM.net_income_latest, secM.net_income_ttm),
+      netMargin: numOrNull(secM.net_profit_margin_pct, secM.net_margin_pct, secM.profit_margin_pct),
+      opMargin: numOrNull(secM.operating_margin_pct, secM.op_margin_pct),
+      dilutedEps: numOrNull(secM.diluted_eps, secM.eps_diluted, secM.eps_ttm, secM.eps),
+      cash: numOrNull(secM.cash_and_equivalents, secM.cash, secM.cash_usd),
+      debt: numOrNull(secM.total_debt, secM.debt, secM.debt_usd),
+    },
+    filings,
+    bullCase: Array.isArray(bullRaw) ? bullRaw : [],
+    bearCase: Array.isArray(bearRaw) ? bearRaw : [],
+    plan: {
+      bias: String(planRaw.bias || planRaw.direction || planRaw.action || 'Wait'),
+      entryZone: entryZoneStr,
+      stopLoss: slVal !== null ? `$${fmtNum(slVal, 2)}` : (planRaw.stop_loss_str || '--'),
+      target1: tp1Val !== null ? `$${fmtNum(tp1Val, 2)}` : (planRaw.target_1_str || '--'),
+      target2: tp2Val !== null ? `$${fmtNum(tp2Val, 2)}` : (planRaw.target_2_str || '--'),
+      rrRatio: rrVal !== null ? `1 : ${rrVal.toFixed(2)}` : (typeof planRaw.rr_ratio === 'string' ? planRaw.rr_ratio : '--'),
+      allocationEur:
+        allocEur !== null
+          ? `${fmtCcy(allocEur)}${allocPct !== null ? ` (${allocPct.toFixed(0)}%)` : ''}`
+          : '--',
+    },
+    news: Array.isArray(newsRaw) ? newsRaw : [],
+    graphMemory: r.graph_memory || r.memory_graph || r.kg_memory || null,
+    executiveSummary: r.executive_summary || null,
+    llmMemo: r.llm_memo || r.strategist_memo || r.ai_memo || null,
+  };
+}
+
+function fmtMtfTrendBadge(trend) {
+  const t = String(trend || 'NEUTRAL').toUpperCase();
+  if (t.includes('BULL') || t.includes('UP') || t === 'LONG') {
+    return { label: 'Bullish', cls: 'badge pos' };
+  }
+  if (t.includes('BEAR') || t.includes('DOWN') || t === 'SHORT') {
+    return { label: 'Bearish', cls: 'badge neg' };
+  }
+  return { label: 'Neutral', cls: 'badge gold' };
+}
+
+function fmtBiasBadge(bias) {
+  const b = String(bias || 'Wait').toUpperCase();
+  if (b.includes('LONG') || b.includes('BUY') || b.includes('BULL')) {
+    return { label: 'Long', cls: 'badge pos' };
+  }
+  if (b.includes('SHORT') || b.includes('SELL') || b.includes('BEAR')) {
+    return { label: 'Short', cls: 'badge neg' };
+  }
+  return { label: 'Neutral / Wait', cls: 'badge gold' };
+}
+
+function renderResearchDossier() {
+  const container = document.getElementById('research-dossier-container');
+  if (!container) return;
+
+  if (state.researchLoading) {
+    const sym = escapeHtml(state.researchSymbol || 'NVDA');
+    container.innerHTML = `
+      <div class="panel research-skeleton-panel">
+        <div class="research-skeleton-status">
+          <span class="gold">${icon('fileSearch', 15)}</span>
+          <span>Compiling institutional dossier for <strong class="mono">${sym}</strong> — loading SEC EDGAR filings, 1Y Yahoo Finance series, and relative strength vs SPY...</span>
+        </div>
+        <div class="skeleton-bar" style="width:42%;"></div>
+        <div class="research-skeleton-grid">
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+          <div class="skeleton-card"></div>
+        </div>
+        <div class="research-analytics-grid">
+          <div class="skeleton-card" style="height:220px;"></div>
+          <div class="skeleton-card" style="height:220px;"></div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.researchError) {
+    const sym = escapeHtml(state.researchSymbol || 'NVDA');
+    container.innerHTML = `
+      <div class="panel research-skeleton-panel">
+        <div class="research-skeleton-status">
+          <span class="neg">${icon('alertTriangle', 15)}</span>
+          <span>Research dossier unavailable for <strong class="mono">${sym}</strong>: ${escapeHtml(state.researchError)}</span>
+        </div>
+        <div>
+          <button id="btn-retry-research" class="btn btn-sm" type="button">
+            ${icon('refresh', 13)}
+            <span>Retry ${sym}</span>
+          </button>
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-retry-research')?.addEventListener('click', () => {
+      fetchResearchDossier(state.researchSymbol, true);
+    });
+    return;
+  }
+
+  if (!state.researchDossier) {
+    container.innerHTML =
+      '<div class="panel empty-state">Select an equity or enter any US ticker to generate an institutional research dossier.</div>';
+    return;
+  }
+
+  const d = normalizeResearchDossier(state.researchDossier);
+  const convScore = Math.max(0, Math.min(100, Number(d.convictionScore || 0)));
+  const convCls = convScore >= 65 ? 'pos' : convScore <= 38 ? 'neg' : 'gold';
+  const pos52wClamped = d.pos52w !== null ? Math.max(0, Math.min(100, d.pos52w)) : null;
+
+  const secMetaParts = [];
+  if (d.cik) secMetaParts.push(`CIK ${escapeHtml(String(d.cik).padStart(10, '0'))}`);
+  if (d.sicDesc) secMetaParts.push(escapeHtml(d.sicDesc));
+  if (d.generatedAt) secMetaParts.push(`Updated ${fmtRelativeTime(d.generatedAt)}`);
+  if (d.cached) secMetaParts.push('Cached');
+
+  const pillarRows = [
+    { name: 'Fundamental quality', score: d.pillars.fundamental },
+    { name: 'Momentum vs SPY', score: d.pillars.momentum },
+    { name: 'Catalyst sentiment', score: d.pillars.sentiment },
+    { name: 'Risk discipline', score: d.pillars.risk },
+  ];
+
+  const horizonRowsHtml = d.horizons
+    .map((h) => {
+      const retTxt = h.ret !== null ? fmtPct(h.ret) : '--';
+      const retCls = h.ret !== null ? signClass(h.ret) : 'muted';
+      const alphaTxt = h.alpha !== null ? fmtPct(h.alpha) : '--';
+      const alphaCls = h.alpha !== null ? signClass(h.alpha) : 'muted';
+      return `
+        <tr>
+          <td class="mono"><strong>${h.key}</strong></td>
+          <td class="right mono ${retCls}">${retTxt}</td>
+          <td class="right mono ${alphaCls}">${alphaTxt}</td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  const srText =
+    d.risk.support !== null && d.risk.resistance !== null
+      ? `$${fmtNum(d.risk.support, 2)} / $${fmtNum(d.risk.resistance, 2)}`
+      : d.risk.support !== null
+        ? `Sup $${fmtNum(d.risk.support, 2)}`
+        : '--';
+
+  const mtfCardsHtml = d.mtfList
+    .map((m) => {
+      const tb = fmtMtfTrendBadge(m.trend);
+      const rsiTxt = m.rsi !== null ? m.rsi.toFixed(1) : '--';
+      const emaTxt = m.ema21Dist !== null ? fmtPct(m.ema21Dist) : '--';
+      const emaCls = m.ema21Dist !== null ? signClass(m.ema21Dist) : 'muted';
+      return `
+        <div class="mtf-card">
+          <div class="mtf-card-head">
+            <span class="mtf-tf-label">${m.tf}</span>
+            <span class="${tb.cls}">${tb.label}</span>
+          </div>
+          <div class="mtf-kv-row">
+            <span>RSI 14</span>
+            <span class="mono">${rsiTxt}</span>
+          </div>
+          <div class="mtf-kv-row">
+            <span>EMA 21 dist</span>
+            <span class="mono ${emaCls}">${emaTxt}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  const f = d.fundamentals;
+  const secMetrics = [
+    { label: 'Market cap', val: fmtCompactUsd(f.marketCap) },
+    { label: 'Trailing P/E', val: f.trailingPe !== null ? `${f.trailingPe.toFixed(1)}x` : '--' },
+    { label: 'Revenue (Latest)', val: fmtCompactUsd(f.revenue) },
+    {
+      label: 'Revenue YoY',
+      val: f.revenueYoY !== null ? fmtPct(f.revenueYoY) : '--',
+      cls: f.revenueYoY !== null ? signClass(f.revenueYoY) : '',
+    },
+    { label: 'Net income', val: fmtCompactUsd(f.netIncome) },
+    { label: 'Net margin', val: f.netMargin !== null ? `${f.netMargin.toFixed(1)}%` : '--' },
+    { label: 'Operating margin', val: f.opMargin !== null ? `${f.opMargin.toFixed(1)}%` : '--' },
+    { label: 'Diluted EPS', val: f.dilutedEps !== null ? `$${f.dilutedEps.toFixed(2)}` : '--' },
+    { label: 'Cash & equiv.', val: fmtCompactUsd(f.cash) },
+    { label: 'Total debt', val: fmtCompactUsd(f.debt) },
+  ];
+
+  const filingsHtml = d.filings.length
+    ? d.filings
+        .slice(0, 8)
+        .map((fil) => {
+          const isKeyForm = fil.form === '10-K' || fil.form === '10-Q';
+          return `
+            <a class="sec-filing-row" href="${escapeHtml(fil.url)}" target="_blank" rel="noopener noreferrer">
+              <div class="sec-filing-left">
+                <span class="badge ${isKeyForm ? 'gold' : ''} mono">${escapeHtml(fil.form)}</span>
+                <span class="sec-filing-desc">${escapeHtml(fil.desc)}</span>
+              </div>
+              <div class="sec-filing-right">
+                <span class="mono">${escapeHtml(fil.date)}</span>
+                <span>${icon('externalLink', 12)}</span>
+              </div>
+            </a>
+          `;
+        })
+        .join('')
+    : `<div class="empty-state" style="padding:14px 8px;">${
+        d.isEtf
+          ? 'ETF / Index Fund — individual corporate 10-K / 10-Q filings are not applicable.'
+          : 'No recent SEC EDGAR filings returned for this ticker.'
+      }</div>`;
+
+  const bullHtml = d.bullCase.length
+    ? d.bullCase
+        .map(
+          (pt) => `
+          <li class="thesis-bullet-item">
+            <span class="thesis-dot bull"></span>
+            <span>${escapeHtml(pt)}</span>
+          </li>`
+        )
+        .join('')
+    : '<li class="thesis-bullet-item"><span class="muted">No bullish thesis factors extracted.</span></li>';
+
+  const bearHtml = d.bearCase.length
+    ? d.bearCase
+        .map(
+          (pt) => `
+          <li class="thesis-bullet-item">
+            <span class="thesis-dot bear"></span>
+            <span>${escapeHtml(pt)}</span>
+          </li>`
+        )
+        .join('')
+    : '<li class="thesis-bullet-item"><span class="muted">No bearish risk factors extracted.</span></li>';
+
+  const biasBadge = fmtBiasBadge(d.plan.bias);
+
+  // Ticker Catalysts (prefer dossier news, fall back to live news feed for this symbol)
+  const fallbackNews = (state.allNews.length ? state.allNews : state.recentNews).filter((n) =>
+    Array.isArray(n.symbols) && n.symbols.includes(d.symbol)
+  );
+  const catalysts = (d.news.length ? d.news : fallbackNews).slice(0, 6);
+  const catalystsHtml = catalysts.length
+    ? catalysts
+        .map((n) => {
+          const sc = Number(n.sentiment_score ?? n.sentiment ?? 0);
+          const scCls = sc > 0.08 ? 'pos' : sc < -0.08 ? 'neg' : 'muted';
+          return `
+            <a class="compact-item" href="${escapeHtml(n.url || '#')}" target="_blank" rel="noopener noreferrer">
+              <div class="compact-item-top">
+                <span>${escapeHtml(n.source || 'Market wire')} · ${fmtRelativeTime(n.published_at || n.timestamp)}</span>
+                <span class="mono ${scCls}">${sc > 0 ? '+' : ''}${sc.toFixed(2)}</span>
+              </div>
+              <div class="compact-item-title">${escapeHtml(n.title || '')}</div>
+            </a>
+          `;
+        })
+        .join('')
+    : '<div class="empty-state" style="padding:16px 8px;">No recent scored headlines matched this ticker.</div>';
+
+  // Knowledge Graph Memory section
+  const gm = d.graphMemory;
+  const gmBlocks = [];
+  if (gm && typeof gm === 'object') {
+    if (gm.lesson?.summary) {
+      gmBlocks.push(
+        `<div class="research-memory-note"><strong class="gold">Pattern lesson:</strong> ${escapeHtml(gm.lesson.summary)}</div>`
+      );
+    }
+    if (gm.regime_memory && Number(gm.regime_memory.episodes) > 0) {
+      const rm = gm.regime_memory;
+      gmBlocks.push(
+        `<div class="research-memory-note"><strong>Regime track record (${escapeHtml(fmtRegime(rm.regime))}):</strong> <span class="mono">${rm.episodes}</span> episodes · <span class="mono">${Number(rm.win_rate_pct || 0).toFixed(1)}%</span> win rate · avg <span class="mono ${signClass(rm.avg_pnl_pct)}">${fmtPct(rm.avg_pnl_pct)}</span></div>`
+      );
+    }
+    if (Array.isArray(gm.similar_episodes) && gm.similar_episodes.length) {
+      const eps = gm.similar_episodes
+        .slice(0, 3)
+        .map((ep) => `<div class="mono" style="font-size:11px;color:var(--text-secondary);">· ${escapeHtml(ep.label || JSON.stringify(ep))}</div>`)
+        .join('');
+      gmBlocks.push(
+        `<div class="research-memory-note"><strong>Recent symbol episodes:</strong><div style="margin-top:4px;display:flex;flex-direction:column;gap:3px;">${eps}</div></div>`
+      );
+    }
+  }
+  if (!gmBlocks.length) {
+    gmBlocks.push(
+      '<div class="research-memory-note">No prior closed-trade episodes recorded in the Temporal Knowledge Graph for this symbol yet. Lessons distill automatically as trades complete.</div>'
+    );
+  }
+
+  // Optional LLM Strategist Memo (plus Executive Summary note)
+  let llmMemoHtml = '';
+  const llmObj = d.llmMemo && typeof d.llmMemo === 'object' ? d.llmMemo : null;
+  const memoText =
+    typeof d.llmMemo === 'string'
+      ? d.llmMemo
+      : llmObj?.synthesis || llmObj?.memo || llmObj?.content || llmObj?.text || d.executiveSummary || '';
+  const memoProvider =
+    llmObj?.active && llmObj?.provider
+      ? `LLM strategist overlay · ${fmtLlmProvider(llmObj.provider)}`
+      : 'Executive research summary';
+  if (memoText && memoText.trim()) {
+    const extras = [];
+    if (llmObj?.key_catalyst) {
+      extras.push(`<div style="font-size:11.5px;color:var(--pos);margin-top:4px;"><strong>Key catalyst:</strong> ${escapeHtml(llmObj.key_catalyst)}</div>`);
+    }
+    if (llmObj?.key_risk) {
+      extras.push(`<div style="font-size:11.5px;color:var(--neg);margin-top:2px;"><strong>Key risk:</strong> ${escapeHtml(llmObj.key_risk)}</div>`);
+    }
+    llmMemoHtml = `
+      <div class="research-llm-memo">
+        <div class="research-llm-memo-head">
+          <span>${escapeHtml(memoProvider)}</span>
+          <span class="badge gold">${llmObj?.active ? 'LLM active' : 'Quant synthesis'}</span>
+        </div>
+        <p class="research-llm-memo-body">${escapeHtml(memoText.trim())}</p>
+        ${extras.join('')}
+      </div>
+    `;
+  }
+
+  container.innerHTML = `
+    <!-- 1. Header Summary Card -->
+    <div class="panel research-hero-card">
+      <div class="research-hero-top">
+        <div class="research-identity">
+          <div class="research-title-row">
+            <span class="research-ticker-title">${escapeHtml(d.symbol)}</span>
+            <span class="research-company-name">${escapeHtml(d.companyName)}</span>
+            <span class="badge">${escapeHtml(d.sector)}</span>
+            ${d.isEtf ? '<span class="badge gold">ETF / Index Fund</span>' : ''}
+          </div>
+          ${secMetaParts.length ? `<div class="research-meta-row mono">${secMetaParts.join(' · ')}</div>` : ''}
+          <div class="research-price-row">
+            <span class="research-live-price">${d.price > 0 ? `$${fmtNum(d.price, 2)}` : '--'}</span>
+            <span class="sym-change ${d.change1dPct !== null ? signClass(d.change1dPct) : 'muted'}">
+              ${d.change1dPct !== null ? `${fmtPct(d.change1dPct)} (1D)` : '--'}
+            </span>
+            ${SYMBOL_MAP[d.symbol] ? `<button class="btn btn-sm" data-jump-symbol="${escapeHtml(d.symbol)}" type="button">${icon('activity', 13)}<span>Open in Desk</span></button>` : ''}
+          </div>
+        </div>
+
+        <div class="research-conviction-box">
+          <div class="research-score-stack">
+            <span class="research-score-label">Overall conviction</span>
+            <span class="research-score-num ${convCls}">${Math.round(convScore)}<span class="muted" style="font-size:12px;font-weight:400;"> / 100</span></span>
+          </div>
+          <span class="${convictionRatingBadgeClass(d.rating)} research-rating-badge">${escapeHtml(d.rating)}</span>
+        </div>
+      </div>
+
+      <!-- 52-Week Price Range Bar -->
+      <div class="range-52w-block">
+        <div class="range-52w-head">
+          <span class="mono">52W Low ${d.low52w !== null ? `$${fmtNum(d.low52w, 2)}` : '--'}</span>
+          <span class="mono secondary">${pos52wClamped !== null ? `${pos52wClamped.toFixed(0)}% of 52-week range` : '52-week price range'}</span>
+          <span class="mono">52W High ${d.high52w !== null ? `$${fmtNum(d.high52w, 2)}` : '--'}</span>
+        </div>
+        <div class="range-52w-track">
+          ${pos52wClamped !== null ? `<div class="range-52w-fill" style="width:${pos52wClamped.toFixed(1)}%;"></div><div class="range-52w-marker" style="left:${pos52wClamped.toFixed(1)}%;"></div>` : ''}
+        </div>
+      </div>
+
+      <!-- 4 Pillar Progress Bars -->
+      <div class="research-pillars-grid">
+        ${pillarRows
+          .map((p) => {
+            const sc = Math.max(0, Math.min(100, Number(p.score || 0)));
+            const color = pillarBarColor(sc);
+            const cls = sc >= 65 ? 'pos' : sc <= 38 ? 'neg' : 'gold';
+            return `
+              <div class="pillar-card">
+                <div class="pillar-head">
+                  <span class="pillar-name">${escapeHtml(p.name)}</span>
+                  <span class="pillar-score ${cls}">${Math.round(sc)}</span>
+                </div>
+                <div class="pillar-track">
+                  <div class="pillar-fill" style="width:${sc.toFixed(0)}%;background-color:${color};"></div>
+                </div>
+              </div>
+            `;
+          })
+          .join('')}
+      </div>
+    </div>
+
+    <!-- 2. 2-Column Deep Analytics Grid -->
+    <div class="research-analytics-grid">
+      <!-- Left Card: Multi-Horizon Performance & Relative Strength vs SPY -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">
+            ${icon('trendingUp', 14)}
+            <span>Multi-horizon performance &amp; relative strength vs SPY</span>
+          </span>
+          <span class="panel-subtitle mono">1Y Yahoo Finance series</span>
+        </div>
+        <div class="panel-body research-section-body">
+          <div class="table-scroll">
+            <table class="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Horizon</th>
+                  <th class="right">Return</th>
+                  <th class="right">Alpha vs SPY</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${horizonRowsHtml}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Risk & Technical Strip -->
+          <div class="research-risk-grid">
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">Beta vs SPY</span>
+              <span class="mini-kpi-val">${d.risk.beta !== null ? d.risk.beta.toFixed(2) : '--'}</span>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">1Y Sharpe</span>
+              <span class="mini-kpi-val ${d.risk.sharpe1y !== null ? signClass(d.risk.sharpe1y) : ''}">${d.risk.sharpe1y !== null ? d.risk.sharpe1y.toFixed(2) : '--'}</span>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">Annualized vol</span>
+              <span class="mini-kpi-val">${d.risk.annVol !== null ? `${d.risk.annVol.toFixed(1)}%` : '--'}</span>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">1Y max DD</span>
+              <span class="mini-kpi-val ${d.risk.maxDd1y !== null ? 'neg' : ''}">${d.risk.maxDd1y !== null ? `-${Math.abs(d.risk.maxDd1y).toFixed(1)}%` : '--'}</span>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">Volume surge</span>
+              <span class="mini-kpi-val ${d.risk.volSurge !== null && d.risk.volSurge >= 1.3 ? 'gold' : ''}">${d.risk.volSurge !== null ? `${d.risk.volSurge.toFixed(2)}x` : '--'}</span>
+            </div>
+            <div class="mini-kpi">
+              <span class="mini-kpi-label">Support / Resistance</span>
+              <span class="mini-kpi-val" style="font-size:11.5px;">${srText}</span>
+            </div>
+          </div>
+
+          <!-- Multi-Timeframe Alignment Matrix -->
+          <div>
+            <div class="exp-subhead" style="margin-bottom:8px;">
+              <span class="exp-subhead-title">Multi-timeframe alignment matrix</span>
+              <span class="mono muted" style="font-size:11px;">15m · 1h · 1d</span>
+            </div>
+            <div class="mtf-matrix-grid">
+              ${mtfCardsHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Card: Official SEC EDGAR Audited Fundamentals & Filings -->
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">
+            ${icon('building', 14)}
+            <span>Official SEC EDGAR audited fundamentals &amp; filings</span>
+          </span>
+          <span class="panel-subtitle mono">sec.gov</span>
+        </div>
+        <div class="panel-body research-section-body">
+          ${
+            d.isEtf
+              ? '<div class="sec-etf-notice"><strong>ETF / Index Fund</strong> — Exchange-traded index funds do not file corporate income statements or balance sheets with SEC EDGAR. Evaluation emphasizes relative strength, volatility, and macro catalysts.</div>'
+              : ''
+          }
+
+          <div class="sec-metrics-grid">
+            ${secMetrics
+              .map(
+                (m) => `
+                <div class="sec-metric-cell">
+                  <span class="sec-metric-label">${escapeHtml(m.label)}</span>
+                  <span class="sec-metric-val ${m.cls || ''}">${escapeHtml(m.val)}</span>
+                </div>`
+              )
+              .join('')}
+          </div>
+
+          <div>
+            <div class="exp-subhead" style="margin-bottom:8px;">
+              <span class="exp-subhead-title">Recent official SEC filings</span>
+              <span class="mono muted" style="font-size:11px;">10-K · 10-Q · 8-K · Form 4</span>
+            </div>
+            <div class="sec-filings-list">
+              ${filingsHtml}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. AI Investment Memo & Actionable €5,000 Plan -->
+    <div class="panel">
+      <div class="panel-header">
+        <span class="panel-title">
+          ${icon('target', 14)}
+          <span>AI investment memo &amp; actionable €5,000 trade plan</span>
+        </span>
+        <span class="panel-subtitle">Risk-sized against live €5,000 paper portfolio parameters</span>
+      </div>
+      <div class="panel-body research-section-body">
+        <div class="research-thesis-grid">
+          <div class="thesis-col-card bull">
+            <div class="thesis-col-head">
+              <span class="pos">Bull case</span>
+              <span class="badge pos">${d.bullCase.length} factors</span>
+            </div>
+            <ul class="thesis-bullet-list">${bullHtml}</ul>
+          </div>
+          <div class="thesis-col-card bear">
+            <div class="thesis-col-head">
+              <span class="neg">Bear case</span>
+              <span class="badge neg">${d.bearCase.length} risks</span>
+            </div>
+            <ul class="thesis-bullet-list">${bearHtml}</ul>
+          </div>
+        </div>
+
+        <!-- Actionable €5,000 Trade Plan Bar -->
+        <div class="trade-plan-bar">
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Bias</span>
+            <div><span class="${biasBadge.cls}">${biasBadge.label}</span></div>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Entry zone</span>
+            <span class="trade-plan-val">${escapeHtml(d.plan.entryZone)}</span>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Invalidation SL</span>
+            <span class="trade-plan-val neg">${escapeHtml(d.plan.stopLoss)}</span>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Target 1</span>
+            <span class="trade-plan-val pos">${escapeHtml(d.plan.target1)}</span>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Target 2</span>
+            <span class="trade-plan-val pos">${escapeHtml(d.plan.target2)}</span>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">R:R ratio</span>
+            <span class="trade-plan-val gold">${escapeHtml(d.plan.rrRatio)}</span>
+          </div>
+          <div class="trade-plan-cell">
+            <span class="trade-plan-label">Suggested allocation (€)</span>
+            <span class="trade-plan-val gold">${escapeHtml(d.plan.allocationEur)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Ticker Catalysts & Knowledge Graph Memory -->
+    <div class="research-bottom-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">
+            ${icon('newspaper', 14)}
+            <span>Live ticker catalysts</span>
+          </span>
+          <span class="mono muted" style="font-size:11px;">${catalysts.length} scored headlines</span>
+        </div>
+        <div class="panel-body">
+          <div class="research-news-list">${catalystsHtml}</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <span class="panel-title">
+            ${icon('network', 14)}
+            <span>Knowledge graph memory &amp; strategist note</span>
+          </span>
+          <span class="panel-subtitle">Temporal Graph-RAG</span>
+        </div>
+        <div class="panel-body research-memory-block">
+          ${gmBlocks.join('')}
+          ${llmMemoHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderResearchView() {
+  renderResearchQuickPills();
+  renderResearchScreener();
+  renderResearchDossier();
+}
+
+/* ==========================================================================
+   Rendering: View 3 — Experiment (All-Seeing Eye Command Center)
    ========================================================================== */
 
 function renderExperimentAuditLog() {
@@ -1675,6 +2836,15 @@ function renderExperiment() {
         .join('');
     }
   }
+
+  // Temporal Knowledge Graph Memory Footer
+  const kg = state.memoryGraph;
+  setText('kg-nodes', kg?.total_nodes ?? 0);
+  setText('kg-edges', kg?.total_edges ?? 0);
+  const lessonsCount =
+    kg?.nodes_by_type?.Lesson ??
+    (Array.isArray(kg?.recent_lessons) ? kg.recent_lessons.length : 0);
+  setText('kg-lessons', lessonsCount);
 
   // 4. Live Capital Readiness Scorecard
   const verdictBadge = document.getElementById('exp-readiness-verdict');
@@ -1917,6 +3087,7 @@ function syncConfigFormsFromState(cfg) {
   setVal('cfg-atr-tp', cfg.atr_tp_multiplier);
   setVal('cfg-min-ev', cfg.min_ev_edge_bps);
   setChk('cfg-allow-shorting', cfg.allow_shorting);
+  setChk('cfg-extended-hours', cfg.trade_extended_hours ?? true);
   setChk('cfg-trade-closed', cfg.trade_equities_when_closed);
   setChk('cfg-mtf-filter', cfg.mtf_filter_enabled);
   setChk('cfg-partial-tp', cfg.partial_tp_enabled);
@@ -2300,6 +3471,9 @@ function renderAll() {
     renderDockEquity();
     updateOrderTicketPreview();
     updateCandlestickChart();
+  } else if (state.activeView === 'research') {
+    renderResearchQuickPills();
+    renderResearchScreener();
   } else if (state.activeView === 'experiment') {
     renderExperiment();
   } else if (state.activeView === 'news') {
@@ -2324,6 +3498,14 @@ function switchView(viewId) {
     panel.classList.toggle('active', panel.id === `view-${viewId}`);
   });
 
+  if (viewId === 'research') {
+    fetchResearchScreener();
+    if (!state.researchInitialized) {
+      fetchResearchDossier('NVDA', false);
+    } else {
+      renderResearchView();
+    }
+  }
   if (viewId === 'experiment') fetchAuditLog();
   if (viewId === 'news') fetchFullNews();
   if (viewId === 'ledger') fetchFullTrades();
@@ -2609,6 +3791,38 @@ function wireEvents() {
     showToast('News wire refreshed.', 'info');
   });
 
+  // Institutional Equity Deep Research Controls
+  document.getElementById('research-quick-pills')?.addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-research-ticker]');
+    if (!pill) return;
+    const sym = pill.dataset.researchTicker;
+    const force = Boolean(document.getElementById('research-force-refresh')?.checked);
+    fetchResearchDossier(sym, force);
+  });
+
+  document.getElementById('research-search-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const input = document.getElementById('research-symbol-input');
+    const raw = (input?.value || state.researchSymbol || 'NVDA').trim().toUpperCase();
+    const force = Boolean(document.getElementById('research-force-refresh')?.checked);
+    fetchResearchDossier(raw, force);
+  });
+
+  document.getElementById('btn-export-research')?.addEventListener('click', exportResearchDossier);
+
+  document.getElementById('btn-refresh-screener')?.addEventListener('click', async () => {
+    await fetchResearchScreener();
+    showToast('Equity conviction screener refreshed.', 'info');
+  });
+
+  document.getElementById('research-screener-tbody')?.addEventListener('click', (e) => {
+    const row = e.target.closest('[data-screener-symbol]');
+    if (!row) return;
+    const sym = row.dataset.screenerSymbol;
+    const force = Boolean(document.getElementById('research-force-refresh')?.checked);
+    fetchResearchDossier(sym, force);
+  });
+
   // Experiment Command Center Actions
   document.getElementById('btn-exp-report-md')?.addEventListener('click', () => {
     downloadExperimentReport('markdown');
@@ -2705,6 +3919,7 @@ function wireEvents() {
       atr_tp_multiplier: Number(document.getElementById('cfg-atr-tp')?.value),
       min_ev_edge_bps: Number(document.getElementById('cfg-min-ev')?.value),
       allow_shorting: Boolean(document.getElementById('cfg-allow-shorting')?.checked),
+      trade_extended_hours: Boolean(document.getElementById('cfg-extended-hours')?.checked),
       trade_equities_when_closed: Boolean(document.getElementById('cfg-trade-closed')?.checked),
       mtf_filter_enabled: Boolean(document.getElementById('cfg-mtf-filter')?.checked),
       partial_tp_enabled: Boolean(document.getElementById('cfg-partial-tp')?.checked),
@@ -2766,8 +3981,8 @@ function wireEvents() {
         ? Number(rawFee)
         : 6.0;
     const req = {
-      symbol: document.getElementById('bt-symbol')?.value || 'BTC-USD',
-      timeframe: document.getElementById('bt-timeframe')?.value || '15m',
+      symbol: document.getElementById('bt-symbol')?.value || 'NVDA',
+      timeframe: document.getElementById('bt-timeframe')?.value || '1h',
       initial_capital: Number(document.getElementById('bt-capital')?.value) || 5000,
       entry_threshold: Number(document.getElementById('bt-threshold')?.value) || 32,
       risk_per_trade_pct: Number(document.getElementById('bt-risk')?.value) || 1.0,

@@ -45,6 +45,16 @@ const PATHS = {
     '<path d="M4 2h5.2L12.5 5.3V13a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z"/><polyline points="9 2 9 5.5 12.5 5.5"/><line x1="5.5" y1="8.2" x2="10.5" y2="8.2"/><line x1="5.5" y1="10.8" x2="9" y2="10.8"/>',
   checkCircle: '<circle cx="8" cy="8" r="5.8"/><polyline points="5.4 8.2 7.2 10 10.8 6.2"/>',
   lock: '<rect x="3.2" y="7.2" width="9.6" height="6.5" rx="1.2"/><path d="M5.2 7.2V5.2a2.8 2.8 0 0 1 5.6 0v2"/>',
+  fileSearch:
+    '<path d="M4 2h5.2L12.5 5.3V7.5"/><path d="M9 2v3.5h3.5"/><path d="M8.5 14H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1"/><circle cx="10.8" cy="11.2" r="2.2"/><line x1="12.4" y1="12.8" x2="14.2" y2="14.6"/>',
+  building:
+    '<rect x="3" y="2.2" width="10" height="11.6" rx="1"/><line x1="6" y1="5.2" x2="7.2" y2="5.2"/><line x1="8.8" y1="5.2" x2="10" y2="5.2"/><line x1="6" y1="8" x2="7.2" y2="8"/><line x1="8.8" y1="8" x2="10" y2="8"/><path d="M6.8 13.8V11h2.4v2.8"/>',
+  target:
+    '<circle cx="8" cy="8" r="5.8"/><circle cx="8" cy="8" r="3.1"/><circle cx="8" cy="8" r="0.8" fill="currentColor" stroke="none"/>',
+  network:
+    '<circle cx="8" cy="3.2" r="1.6"/><circle cx="3.2" cy="12.2" r="1.6"/><circle cx="12.8" cy="12.2" r="1.6"/><line x1="7.1" y1="4.6" x2="4.1" y2="10.8"/><line x1="8.9" y1="4.6" x2="11.9" y2="10.8"/><line x1="4.8" y1="12.2" x2="11.2" y2="12.2"/>',
+  externalLink:
+    '<path d="M12.5 8.8v3.7a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.7"/><polyline points="9.8 2.5 13.5 2.5 13.5 6.2"/><line x1="7.2" y1="8.8" x2="13.5" y2="2.5"/>',
 };
 
 /**

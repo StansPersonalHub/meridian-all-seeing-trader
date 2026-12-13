@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections import deque
 from typing import Any
@@ -17,7 +18,7 @@ from backend.ai.adaptive_brain import MeridianAIBrain
 from backend.ai.llm_strategist import LLMStrategist
 from backend.ai.memory_graph import TemporalMemoryGraph
 from backend.backtest.engine import BacktestEngine
-from backend.config import DB_PATH, DEFAULT_STRATEGY_WEIGHTS, SYMBOL_MAP, UNIVERSE
+from backend.config import DB_PATH, DEFAULT_STRATEGY_WEIGHTS, EQUITY_SYMBOLS, SYMBOL_MAP, UNIVERSE
 from backend.data.market_feed import MarketFeed
 from backend.data.storage import MeridianStorage
 from backend.execution.broker import PaperBroker
@@ -70,6 +71,7 @@ class TradingEngine:
         ai_brain: MeridianAIBrain | None = None,
         llm_strategist: LLMStrategist | None = None,
         experiment: ExperimentTracker | None = None,
+        research_engine: Any | None = None,
     ) -> None:
         self.storage = storage or MeridianStorage(DB_PATH)
         self.market_feed = market_feed or MarketFeed()
@@ -82,6 +84,15 @@ class TradingEngine:
         self.llm_strategist = llm_strategist or LLMStrategist()
         self.experiment = experiment or ExperimentTracker(self.storage)
         self.memory_graph = TemporalMemoryGraph(self.storage.db_path)
+        if research_engine is not None:
+            self.research_engine: Any = research_engine
+        else:
+            try:
+                from backend.research.deep_research import EquityDeepResearchEngine
+
+                self.research_engine = EquityDeepResearchEngine()
+            except ImportError:
+                self.research_engine = None
 
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
@@ -293,7 +304,7 @@ class TradingEngine:
         logger.info("Starting Meridian TradingEngine v2.0 (All-Seeing Eye)...")
 
         try:
-            await asyncio.wait_for(self.market_feed.initialize(), timeout=20.0)
+            await asyncio.wait_for(self.market_feed.initialize(), timeout=30.0)
         except Exception as exc:
             logger.warning("MarketFeed initial preload encountered an issue: %s", exc)
 
@@ -348,6 +359,13 @@ class TradingEngine:
                 await closer()
             except Exception as exc:
                 logger.warning("Error closing client: %s", exc)
+        if self.research_engine is not None and hasattr(self.research_engine, "close"):
+            try:
+                res = self.research_engine.close()
+                if asyncio.iscoroutine(res):
+                    await res
+            except Exception as exc:
+                logger.warning("Error closing research_engine: %s", exc)
         try:
             self.memory_graph.close()
         except Exception as exc:
@@ -444,6 +462,7 @@ class TradingEngine:
                 orderbooks[spec.symbol] = ob
 
         btc_candles = self.market_feed.get_cached_candles("BTC-USD", "5m")
+        spy_candles = self.market_feed.get_cached_candles("SPY", "5m")
         macro = self.market_feed.get_macro_context()
         now = time.time()
         llm_pending: list[tuple[str, PositionSide, CompositeSignal, float]] = []
@@ -470,6 +489,10 @@ class TradingEngine:
                 sentiment = self.news_engine.get_symbol_sentiment(sym)
                 candles_15m = self.market_feed.get_cached_candles(sym, "15m")
                 candles_1h = self.market_feed.get_cached_candles(sym, "1h")
+                if spec.asset_class == "equity":
+                    benchmark_candles = spy_candles if sym != "SPY" else None
+                else:
+                    benchmark_candles = btc_candles if sym != "BTC-USD" else None
                 try:
                     sig = self.ensemble.evaluate(
                         symbol=sym,
@@ -477,7 +500,7 @@ class TradingEngine:
                         tick=tick,
                         orderbook=ob,
                         sentiment=sentiment,
-                        btc_candles=btc_candles if sym != "BTC-USD" else None,
+                        btc_candles=benchmark_candles,
                         config=self.config,
                         candles_15m=candles_15m or None,
                         candles_1h=candles_1h or None,
@@ -578,11 +601,17 @@ class TradingEngine:
                     if tick is None or tick.price <= 0.0:
                         continue
 
-                    # Respect equity market hours unless explicitly overridden
-                    if not tick.market_open and not (
-                        spec.asset_class == "equity" and self.config.trade_equities_when_closed
-                    ):
-                        continue
+                    # Respect equity market hours (supporting PRE/POST extended hours when enabled)
+                    if not tick.market_open:
+                        if spec.asset_class == "equity":
+                            extended_ok = (
+                                self.config.trade_extended_hours
+                                and tick.market_state in ("PRE", "POST")
+                            )
+                            if not (extended_ok or self.config.trade_equities_when_closed):
+                                continue
+                        else:
+                            continue
 
                     side: PositionSide | None = None
                     if (
@@ -970,6 +999,7 @@ class TradingEngine:
             "macro": macro.model_dump(),
             "ai_brain": ai_status.model_dump(),
             "experiment": exp_status.model_dump(),
+            "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
             "ticks": {sym: t.model_dump() for sym, t in ticks.items()},
             "orderbooks": {
@@ -1536,7 +1566,8 @@ class TradingEngine:
 
     async def run_backtest(self, req: BacktestRequest) -> BacktestResult:
         """Run zero-lookahead historical backtest on real exchange candles."""
-        if req.symbol not in SYMBOL_MAP:
+        spec = SYMBOL_MAP.get(req.symbol)
+        if spec is None:
             raise ValueError(f"Unknown symbol: {req.symbol}")
 
         candles = await self.market_feed.fetch_candles(
@@ -1549,12 +1580,111 @@ class TradingEngine:
                 f"Insufficient historical candles for {req.symbol} ({req.timeframe}): got {len(candles)}"
             )
 
-        btc_candles: list[Candle] | None = None
-        if req.symbol != "BTC-USD":
-            btc_candles = await self.market_feed.fetch_candles(
-                "BTC-USD", timeframe=req.timeframe, limit=300
+        benchmark_candles: list[Candle] | None = None
+        bench_sym = "SPY" if spec.asset_class == "equity" else "BTC-USD"
+        if req.symbol != bench_sym and bench_sym in SYMBOL_MAP:
+            benchmark_candles = await self.market_feed.fetch_candles(
+                bench_sym, timeframe=req.timeframe, limit=300
             )
-            if not btc_candles:
-                btc_candles = self.market_feed.get_cached_candles("BTC-USD", req.timeframe) or None
+            if not benchmark_candles:
+                benchmark_candles = (
+                    self.market_feed.get_cached_candles(bench_sym, req.timeframe) or None
+                )
 
-        return await asyncio.to_thread(self.backtest_engine.run, req, candles, btc_candles)
+        return await asyncio.to_thread(
+            self.backtest_engine.run, req, candles, benchmark_candles
+        )
+
+    # ------------------------------------------------------------------
+    # Institutional Equity Deep Research & Screener
+    # ------------------------------------------------------------------
+
+    def _ensure_research_engine(self) -> Any:
+        if self.research_engine is None:
+            from backend.research.deep_research import EquityDeepResearchEngine
+
+            self.research_engine = EquityDeepResearchEngine()
+        return self.research_engine
+
+    async def run_deep_research(
+        self,
+        symbol: str,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Run institutional multi-pillar Equity Deep Research dossier for any valid ticker."""
+        sym = symbol.strip().upper()
+        if not re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", sym):
+            raise ValueError(f"Invalid ticker symbol: {symbol}")
+
+        research_engine = self._ensure_research_engine()
+        sig = self.signals.get(sym)
+        macro = self.market_feed.get_macro_context()
+        async with self._state_lock:
+            nav_eur = self.broker.get_nav()
+            broker_fx = self.broker.eur_usd_rate
+        eur_usd_rate = macro.eur_usd_rate if macro.eur_usd_rate > 0.0 else broker_fx
+
+        return await research_engine.analyze(
+            sym,
+            signal=sig,
+            news_engine=self.news_engine,
+            memory_graph=self.memory_graph,
+            llm_strategist=self.llm_strategist,
+            eur_usd_rate=eur_usd_rate,
+            nav_eur=nav_eur,
+            force_refresh=force_refresh,
+        )
+
+    async def get_deep_research_report(
+        self,
+        symbol: str,
+        force_refresh: bool = False,
+    ) -> tuple[str, str]:
+        """Run or load an equity deep-research dossier and render it as Markdown."""
+        sym = symbol.strip().upper()
+        dossier = await self.run_deep_research(sym, force_refresh=force_refresh)
+        research_engine = self._ensure_research_engine()
+        markdown = research_engine.to_markdown_dossier(dossier)
+        return sym, markdown
+
+    def get_equity_screener(self) -> list[dict[str, Any]]:
+        """Return all universe equities ranked by conviction / |composite_score|."""
+        items: list[dict[str, Any]] = []
+        for sym in EQUITY_SYMBOLS:
+            spec = SYMBOL_MAP[sym]
+            tick = self.market_feed.get_tick(sym)
+            sig = self.signals.get(sym)
+            sentiment = self.news_engine.get_symbol_sentiment(sym)
+
+            price = (
+                tick.price
+                if (tick is not None and tick.price > 0.0)
+                else (sig.target_entry if sig is not None else 0.0)
+            )
+            items.append(
+                {
+                    "symbol": spec.symbol,
+                    "name": spec.name,
+                    "sector": spec.sector,
+                    "price": round(float(price), spec.price_decimals),
+                    "change_24h_pct": round(float(tick.change_24h_pct), 4) if tick is not None else 0.0,
+                    "market_state": tick.market_state if tick is not None else "CLOSED",
+                    "regime": sig.regime if sig is not None else "MEAN_REVERTING",
+                    "composite_score": round(float(sig.composite_score), 3) if sig is not None else 0.0,
+                    "htf_bias": round(float(sig.htf_bias), 4) if sig is not None else 0.0,
+                    "expected_edge_bps": round(float(sig.expected_edge_bps), 2) if sig is not None else 0.0,
+                    "ai_verdict": sig.ai_verdict if sig is not None else "HOLD",
+                    "news_sentiment": round(float(sentiment.score), 4) if sentiment is not None else 0.0,
+                    "action": sig.action if sig is not None else "HOLD",
+                }
+            )
+
+        items.sort(
+            key=lambda item: (
+                abs(item["composite_score"]),
+                abs(item["expected_edge_bps"]),
+                abs(item["htf_bias"]),
+            ),
+            reverse=True,
+        )
+        return items

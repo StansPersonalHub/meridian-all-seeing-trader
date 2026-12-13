@@ -93,6 +93,7 @@ class MarketTick(BaseModel):
     cross_venue_price: float | None = None
     cross_venue_spread_bps: float | None = None
     market_open: bool = True
+    market_state: str = "REGULAR"  # "REGULAR" | "PRE" | "POST" | "CLOSED" | "24/7"
 
 
 class NewsItem(BaseModel):
@@ -319,6 +320,7 @@ class BotConfig(BaseModel):
     mtf_filter_enabled: bool = True
     allow_shorting: bool = True
     cooldown_seconds: int = 300
+    trade_extended_hours: bool = True
     trade_equities_when_closed: bool = False
     strategy_weights: dict[str, float] = Field(
         default_factory=lambda: dict(DEFAULT_STRATEGY_WEIGHTS)
@@ -335,8 +337,8 @@ class ManualOrderRequest(BaseModel):
 
 
 class BacktestRequest(BaseModel):
-    symbol: str = "BTC-USD"
-    timeframe: Timeframe = "15m"
+    symbol: str = "NVDA"
+    timeframe: Timeframe = "1h"
     initial_capital: float = 5000.0
     entry_threshold: float = 32.0
     risk_per_trade_pct: float = 1.0

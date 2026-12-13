@@ -173,7 +173,7 @@ class MarketFeed:
 
     USER_AGENT = "Mozilla/5.0 MeridianQuant/1.0"
 
-    def __init__(self, timeout: float = 8.0, max_concurrency: int = 8) -> None:
+    def __init__(self, timeout: float = 8.0, max_concurrency: int = 6) -> None:
         self._timeout = timeout
         self._semaphore = asyncio.Semaphore(max_concurrency)
         self._client: httpx.AsyncClient | None = None
@@ -551,6 +551,7 @@ class MarketFeed:
                 cross_venue_price=round(kraken_price, spec.price_decimals) if kraken_price else None,
                 cross_venue_spread_bps=cross_spread_bps,
                 market_open=True,
+                market_state="24/7",
             )
             return
 
@@ -585,6 +586,7 @@ class MarketFeed:
                     cross_venue_price=round(kraken_price, spec.price_decimals),
                     cross_venue_spread_bps=0.0,
                     market_open=True,
+                    market_state="24/7",
                 )
             except (KeyError, IndexError, TypeError, ValueError) as exc:
                 logger.warning("Failed Kraken fallback tick parse for %s: %s", spec.symbol, exc)
@@ -621,17 +623,43 @@ class MarketFeed:
             low_24h = float(meta.get("regularMarketDayLow") or price)
 
             now = time.time()
-            market_state = meta.get("marketState")
-            if market_state is not None:
-                market_open = market_state == "REGULAR"
-            else:
-                reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
-                reg_start = reg.get("start")
-                reg_end = reg.get("end")
-                if reg_start is not None and reg_end is not None:
-                    market_open = float(reg_start) <= now <= float(reg_end)
+            raw_state = meta.get("marketState")
+            if raw_state is not None and str(raw_state).strip():
+                state_upper = str(raw_state).strip().upper()
+                if state_upper in ("PRE", "PREPRE"):
+                    market_state = "PRE"
+                elif state_upper in ("POST", "POSTPOST"):
+                    market_state = "POST"
+                elif state_upper == "REGULAR":
+                    market_state = "REGULAR"
                 else:
-                    market_open = False
+                    market_state = "CLOSED"
+            else:
+                tp = meta.get("currentTradingPeriod") or {}
+                reg = tp.get("regular") or {}
+                pre = tp.get("pre") or {}
+                post = tp.get("post") or {}
+                if (
+                    reg.get("start") is not None
+                    and reg.get("end") is not None
+                    and float(reg["start"]) <= now <= float(reg["end"])
+                ):
+                    market_state = "REGULAR"
+                elif (
+                    pre.get("start") is not None
+                    and pre.get("end") is not None
+                    and float(pre["start"]) <= now <= float(pre["end"])
+                ):
+                    market_state = "PRE"
+                elif (
+                    post.get("start") is not None
+                    and post.get("end") is not None
+                    and float(post["start"]) <= now <= float(post["end"])
+                ):
+                    market_state = "POST"
+                else:
+                    market_state = "CLOSED"
+            market_open = market_state == "REGULAR"
 
             book = _synthesize_equity_book(
                 spec=spec,
@@ -660,6 +688,7 @@ class MarketFeed:
                 cross_venue_price=None,
                 cross_venue_spread_bps=None,
                 market_open=market_open,
+                market_state=market_state,
             )
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             logger.warning("Failed parsing Yahoo equity quote for %s: %s", spec.symbol, exc)

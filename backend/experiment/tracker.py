@@ -21,7 +21,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.config import CRYPTO_SYMBOLS, EXPERIMENTS_DIR
+from backend.config import CRYPTO_SYMBOLS, EQUITY_SYMBOLS, EXPERIMENTS_DIR
 from backend.data.storage import MeridianStorage
 from backend.models import (
     AIBrainStatus,
@@ -162,7 +162,7 @@ class ExperimentTracker:
 
     @staticmethod
     def _snapshot_benchmark_prices(ticks: dict[str, MarketTick]) -> dict[str, float]:
-        symbols = list(dict.fromkeys(["BTC-USD", *CRYPTO_SYMBOLS]))
+        symbols = list(dict.fromkeys(["SPY", *EQUITY_SYMBOLS, "BTC-USD", *CRYPTO_SYMBOLS, *ticks.keys()]))
         prices: dict[str, float] = {}
         for sym in symbols:
             px = _extract_tick_price(ticks.get(sym))
@@ -457,39 +457,96 @@ class ExperimentTracker:
                     break
             return records
 
-    def _compute_benchmarks(
+    def _compute_full_benchmarks(
         self,
         ticks: dict[str, MarketTick],
-    ) -> tuple[float, float, dict[str, dict[str, float]]]:
-        """Compute BTC return %, equal-weight 6-crypto basket return %, and per-symbol table."""
-        per_symbol: dict[str, dict[str, float]] = {}
-        basket_returns: list[float] = []
+    ) -> dict[str, Any]:
+        """Compute SPY, Equities Basket, BTC-USD, Crypto Basket, and full Universe Basket returns."""
+        equity_set = set(EQUITY_SYMBOLS) | {"SPY", "QQQ"}
+        crypto_set = set(CRYPTO_SYMBOLS) | {"BTC-USD"}
 
-        for sym in CRYPTO_SYMBOLS:
+        ordered_syms = list(
+            dict.fromkeys(
+                [
+                    *self.benchmark_start_prices.keys(),
+                    *EQUITY_SYMBOLS,
+                    *CRYPTO_SYMBOLS,
+                    *ticks.keys(),
+                ]
+            )
+        )
+
+        per_symbol: dict[str, dict[str, Any]] = {}
+        all_returns: list[float] = []
+        equity_returns: list[float] = []
+        crypto_returns: list[float] = []
+
+        for sym in ordered_syms:
             start_px = self.benchmark_start_prices.get(sym, 0.0)
-            curr_px = _extract_tick_price(ticks.get(sym))
+            tick = ticks.get(sym)
+            curr_px = _extract_tick_price(tick)
+            if start_px <= 0 and curr_px <= 0:
+                continue
+
+            if isinstance(tick, MarketTick):
+                asset_cls = tick.asset_class
+            elif sym in equity_set:
+                asset_cls = "equity"
+            elif sym in crypto_set or sym.endswith("-USD"):
+                asset_cls = "crypto"
+            else:
+                asset_cls = "equity"
+
             if start_px > 0 and curr_px > 0:
                 ret_pct = ((curr_px - start_px) / start_px) * 100.0
-                basket_returns.append(ret_pct)
+                all_returns.append(ret_pct)
+                if asset_cls == "equity":
+                    equity_returns.append(ret_pct)
+                else:
+                    crypto_returns.append(ret_pct)
             else:
                 ret_pct = 0.0
+
             per_symbol[sym] = {
+                "asset_class": asset_cls,
                 "start_price": round(start_px, 6),
                 "current_price": round(curr_px, 6),
                 "return_pct": round(ret_pct, 4),
             }
 
-        btc_start = self.benchmark_start_prices.get("BTC-USD", 0.0)
-        btc_curr = _extract_tick_price(ticks.get("BTC-USD"))
-        btc_return_pct = (
-            ((btc_curr - btc_start) / btc_start) * 100.0
-            if (btc_start > 0 and btc_curr > 0)
-            else 0.0
+        def _single_ret(sym: str) -> float:
+            s_px = self.benchmark_start_prices.get(sym, 0.0)
+            c_px = _extract_tick_price(ticks.get(sym))
+            return ((c_px - s_px) / s_px) * 100.0 if (s_px > 0 and c_px > 0) else 0.0
+
+        btc_return_pct = _single_ret("BTC-USD")
+        spy_return_pct = _single_ret("SPY")
+        equities_basket_return_pct = (
+            sum(equity_returns) / len(equity_returns) if equity_returns else 0.0
+        )
+        crypto_basket_return_pct = (
+            sum(crypto_returns) / len(crypto_returns) if crypto_returns else 0.0
         )
         basket_return_pct = (
-            sum(basket_returns) / len(basket_returns) if basket_returns else 0.0
+            sum(all_returns) / len(all_returns) if all_returns else 0.0
         )
-        return btc_return_pct, basket_return_pct, per_symbol
+
+        return {
+            "spy_return_pct": spy_return_pct,
+            "equities_basket_return_pct": equities_basket_return_pct,
+            "btc_return_pct": btc_return_pct,
+            "crypto_basket_return_pct": crypto_basket_return_pct,
+            "basket_return_pct": basket_return_pct,
+            "per_symbol": per_symbol,
+        }
+
+    def _compute_benchmarks(
+        self,
+        ticks: dict[str, MarketTick],
+    ) -> tuple[float, float, dict[str, dict[str, Any]]]:
+        """Compute BTC return %, multi-asset universe basket return %, and per-symbol table."""
+        full = self._compute_full_benchmarks(ticks)
+        return full["btc_return_pct"], full["basket_return_pct"], full["per_symbol"]
 
     def get_status(
         self,
@@ -645,8 +702,14 @@ class ExperimentTracker:
         """Generate a structured JSON-serializable scientific experiment report."""
         now = time.time()
         status = self.get_status(metrics, ticks, risk)
-        _, _, per_symbol_bench = self._compute_benchmarks(ticks)
+        full_bench = self._compute_full_benchmarks(ticks)
+        per_symbol_bench = full_bench["per_symbol"]
         symbol_attribution = self._compute_symbol_attribution(trades)
+
+        spy_ret = round(float(full_bench["spy_return_pct"]), 4)
+        eq_basket_ret = round(float(full_bench["equities_basket_return_pct"]), 4)
+        cr_basket_ret = round(float(full_bench["crypto_basket_return_pct"]), 4)
+        strat_ret = float(status.strategy_return_pct)
 
         if isinstance(ai_status, BaseModel):
             ai_dict: dict[str, Any] = ai_status.model_dump()
@@ -668,7 +731,13 @@ class ExperimentTracker:
             "risk": risk.model_dump(),
             "ai_brain": ai_dict,
             "benchmarks": {
+                "spy_benchmark_return_pct": spy_ret,
+                "alpha_vs_spy_pct": round(strat_ret - spy_ret, 4),
+                "equities_basket_return_pct": eq_basket_ret,
+                "alpha_vs_equities_basket_pct": round(strat_ret - eq_basket_ret, 4),
                 "btc_return_pct": status.btc_benchmark_return_pct,
+                "crypto_basket_return_pct": cr_basket_ret,
+                "alpha_vs_crypto_basket_pct": round(strat_ret - cr_basket_ret, 4),
                 "basket_return_pct": status.basket_benchmark_return_pct,
                 "alpha_vs_btc_pct": status.alpha_vs_btc_pct,
                 "alpha_vs_basket_pct": status.alpha_vs_basket_pct,
@@ -758,18 +827,22 @@ class ExperimentTracker:
             "| Portfolio / Benchmark | Return (%) | Alpha vs Benchmark (%) |",
             "| :--- | ---: | ---: |",
             f"| **Meridian Strategy ({exp['currency']})** | {exp['strategy_return_pct']:+.2f}% | — |",
+            f"| **S&P 500 ETF (`SPY`) Buy & Hold** | {bench['spy_benchmark_return_pct']:+.2f}% | {bench['alpha_vs_spy_pct']:+.2f}% |",
+            f"| **Equal-Weight Equities Basket** | {bench['equities_basket_return_pct']:+.2f}% | {bench['alpha_vs_equities_basket_pct']:+.2f}% |",
             f"| **BTC-USD Buy & Hold** | {exp['btc_benchmark_return_pct']:+.2f}% | {exp['alpha_vs_btc_pct']:+.2f}% |",
-            f"| **Equal-Weight 6-Crypto Basket** | {exp['basket_benchmark_return_pct']:+.2f}% | {exp['alpha_vs_basket_pct']:+.2f}% |",
+            f"| **Equal-Weight Crypto Basket** | {bench['crypto_basket_return_pct']:+.2f}% | {bench['alpha_vs_crypto_basket_pct']:+.2f}% |",
+            f"| **Equal-Weight Universe Basket** | {exp['basket_benchmark_return_pct']:+.2f}% | {exp['alpha_vs_basket_pct']:+.2f}% |",
             "",
-            "### Crypto Universe Benchmark Constituents",
+            "### Universe Benchmark Constituents",
             "",
-            "| Symbol | Start Price (USD) | Current Price (USD) | Return (%) |",
-            "| :--- | ---: | ---: | ---: |",
+            "| Symbol | Asset Class | Start Price (USD) | Current Price (USD) | Return (%) |",
+            "| :--- | :---: | ---: | ---: | ---: |",
         ]
 
         for sym, info in bench["assets"].items():
+            cls_label = str(info.get("asset_class") or "asset").upper()
             lines.append(
-                f"| `{sym}` | ${info['start_price']:,.4f} | ${info['current_price']:,.4f} | {info['return_pct']:+.2f}% |"
+                f"| `{sym}` | `{cls_label}` | ${info['start_price']:,.4f} | ${info['current_price']:,.4f} | {info['return_pct']:+.2f}% |"
             )
 
         lines.extend(

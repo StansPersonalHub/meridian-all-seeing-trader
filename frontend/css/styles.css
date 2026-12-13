@@ -255,7 +255,7 @@ a {
   display: flex;
   align-items: stretch;
   height: var(--rail-height);
-  gap: 2px;
+  gap: 1px;
 }
 
 .nav-tab {
@@ -304,7 +304,7 @@ a {
 .rail-metrics {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   white-space: nowrap;
 }
 
@@ -623,6 +623,30 @@ a {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.watch-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 4px;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.watch-group-header:first-child {
+  margin-top: 0;
+  padding-top: 2px;
+}
+
+.watch-group-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .watch-row {
@@ -2164,6 +2188,746 @@ a {
   line-height: 1.45;
 }
 
+/* Temporal Knowledge Graph Memory Footer */
+.kg-memory-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-top: 2px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.kg-memory-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.kg-memory-sub {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.kg-memory-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.kg-stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.kg-stat-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.kg-stat-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* ==========================================================================
+   VIEW 2: Institutional Equity Deep Research
+   ========================================================================== */
+
+.research-cmd-panel {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.research-cmd-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.research-cmd-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-quick-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.research-pill {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 500;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.research-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.research-pill.active {
+  border-color: var(--accent-gold-border);
+  background-color: var(--accent-gold-dim);
+  color: var(--accent-gold);
+}
+
+.research-cmd-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.research-search-wrap {
+  flex: 1;
+  min-width: 240px;
+  max-width: 420px;
+}
+
+.research-search-wrap .research-ticker-input {
+  width: 100%;
+  padding-left: 32px;
+}
+
+.research-refresh-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.research-refresh-toggle:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.research-refresh-toggle .checkbox-pill {
+  width: 15px;
+  height: 15px;
+}
+
+.research-cmd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* Screener Table */
+.research-screener-table tbody tr {
+  cursor: pointer;
+}
+
+.research-screener-table tbody tr.active-row {
+  background-color: var(--bg-elevated);
+}
+
+.research-screener-table tbody tr.active-row td:first-child {
+  box-shadow: inset 2px 0 0 var(--accent-gold);
+}
+
+.screener-company-cell {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.screener-sector-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Research Dossier Layout */
+.research-dossier-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Quiet Non-Pulsing Skeleton State */
+.research-skeleton-panel {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.research-skeleton-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.research-skeleton-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.skeleton-bar {
+  height: 12px;
+  border-radius: 4px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.skeleton-card {
+  height: 76px;
+  border-radius: var(--radius-card);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Header Summary Card */
+.research-hero-card {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.research-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.research-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.research-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.research-ticker-title {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.research-company-name {
+  font-size: 16px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.research-meta-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.research-price-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 2px;
+}
+
+.research-live-price {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.research-conviction-box {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: var(--radius-card);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.research-score-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.research-score-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.research-score-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.research-rating-badge {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 52-Week Price Range Bar */
+.range-52w-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.range-52w-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.range-52w-track {
+  position: relative;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.range-52w-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background-color: var(--accent-gold);
+  opacity: 0.65;
+}
+
+.range-52w-marker {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background-color: var(--text-primary);
+  transform: translateX(-50%);
+}
+
+/* 4 Pillar Progress Bars */
+.research-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.pillar-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-card);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pillar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pillar-name {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.pillar-score {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pillar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background-color: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.pillar-fill {
+  height: 100%;
+  border-radius: 3px;
+}
+
+/* 2-Column Deep Analytics Grid */
+.research-analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+.research-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.research-risk-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mtf-matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mtf-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mtf-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mtf-tf-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mtf-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* SEC EDGAR Metric Grid & Filings */
+.sec-etf-notice {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--accent-gold-border);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.sec-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sec-metric-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.sec-metric-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.sec-metric-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sec-filings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 224px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.sec-filing-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.sec-filing-row:hover {
+  border-color: var(--accent-gold-border);
+  background-color: var(--bg-hover);
+}
+
+.sec-filing-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sec-filing-desc {
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sec-filing-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* AI Investment Memo: Bull vs Bear + Actionable €5,000 Plan */
+.research-thesis-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.thesis-col-card {
+  padding: 14px 16px;
+  border-radius: var(--radius-card);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.thesis-col-card.bull {
+  border-top: 2px solid var(--pos);
+}
+
+.thesis-col-card.bear {
+  border-top: 2px solid var(--neg);
+}
+
+.thesis-col-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.thesis-bullet-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thesis-bullet-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.thesis-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-top: 6px;
+  flex-shrink: 0;
+}
+
+.thesis-dot.bull {
+  background-color: var(--pos);
+}
+
+.thesis-dot.bear {
+  background-color: var(--neg);
+}
+
+/* Actionable €5,000 Trade Plan Bar */
+.trade-plan-bar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-card);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--accent-gold-border);
+}
+
+.trade-plan-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.trade-plan-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.trade-plan-val {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Catalysts, Graph Memory & Strategist Memo */
+.research-bottom-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.research-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.research-memory-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.research-memory-note {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.research-llm-memo {
+  padding: 12px 14px;
+  border-radius: var(--radius-control);
+  background-color: var(--bg-canvas);
+  border: 1px solid var(--accent-gold-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.research-llm-memo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-gold);
+}
+
+.research-llm-memo-body {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.5;
+  white-space: pre-line;
+}
+
 /* Live Capital Readiness Scorecard */
 .readiness-gates-list {
   display: flex;
@@ -2967,7 +3731,7 @@ a {
   }
 }
 
-@media (max-width: 1400px) {
+@media (max-width: 1480px) {
   .top-rail {
     padding: 0 10px;
     gap: 8px;
@@ -2977,15 +3741,31 @@ a {
     gap: 8px;
   }
   .nav-tab {
-    padding: 0 6px;
+    padding: 0 7px;
     font-size: 11.5px;
+    gap: 4px;
   }
   .rail-metrics {
-    gap: 9px;
+    gap: 8px;
+  }
+  .rail-metric-label {
+    font-size: 10px;
   }
   .rail-metric-value {
     font-size: 11.5px;
   }
+  .rail-metric-risk .rail-metric-label {
+    display: none;
+  }
+  .auto-switch {
+    padding: 0 8px;
+  }
+  .kill-btn {
+    padding: 0 8px;
+  }
+}
+
+@media (max-width: 1400px) {
   .agent-matrix-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
@@ -2996,13 +3776,23 @@ a {
   .sentiment-heatmap-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .trade-plan-bar {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 1160px) {
   .desk-grid,
   .exp-intel-grid,
-  .bt-bottom-grid {
+  .bt-bottom-grid,
+  .research-analytics-grid,
+  .research-thesis-grid,
+  .research-bottom-grid {
     grid-template-columns: 1fr;
+  }
+  .research-pillars-grid,
+  .research-skeleton-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .exp-kpi-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -3053,7 +3843,12 @@ a {
   .exp-kpi-grid,
   .ai-ev-stats,
   .agent-matrix-grid,
-  .sentiment-heatmap-grid {
+  .sentiment-heatmap-grid,
+  .research-pillars-grid,
+  .research-risk-grid,
+  .mtf-matrix-grid,
+  .sec-metrics-grid,
+  .trade-plan-bar {
     grid-template-columns: 1fr;
   }
 }

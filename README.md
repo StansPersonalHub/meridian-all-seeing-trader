@@ -1,121 +1,92 @@
-# Meridian — All-Seeing Eye Quantitative Paper Trading Desk
+# Meridian — All-Seeing Eye Quantitative Equities & Multi-Asset Desk
 
-Autonomous 24/7 multi-agent quantitative trading engine, real-time multi-source financial news NLP system, online Bayesian self-learning AI brain, SQLite Temporal Knowledge Graph (Graph-RAG unlimited memory), and cryptographically verifiable **€5.000,00 14-day paper trading experiment framework**.
+Autonomous **Equities-first** quantitative trading engine (`NVDA`, `AAPL`, `MSFT`, `AMZN`, `META`, `TSLA`, `AMD`, `ASML`, `SPY`, `QQQ` + 24/7 crypto companions `BTC-USD`, `ETH-USD`, `SOL-USD`, `LINK-USD`), **Official U.S. SEC EDGAR Institutional Deep Research Engine**, built-in online Bayesian self-learning AI brain, SQLite **Temporal Knowledge Graph (Graph-RAG unlimited memory)**, optional **Apple Silicon Ollama / Gemini / OpenAI 24/7 AI Watcher**, and cryptographically verifiable **€5.000,00 14-day paper-trading experiment framework**.
 
-> **Important / Belangrijk:** Meridian executes **100% live market data** (Coinbase Exchange L2 orderbooks & candles, Kraken cross-venue basis, Yahoo Finance equities, Coinbase live EUR/USD FX, Alternative.me Fear & Greed Index, and 4 live RSS financial news wires) inside a **realistic simulated paper-trading account** (real L2 spread crossing, orderbook slippage walking, and exchange maker/taker fees). No real money is ever at risk until *you* decide after evaluating the full scientific 14-day audit trail.
+> **Belangrijk:** Meridian draait **100% op live echte markt-, nieuws- en SEC EDGAR-data** binnen een **realistische paper-trading omgeving** (echte spread, L2 orderboek-slippage, transactiekosten en extended-hours markturen). Je kunt het algoritme 1–2 weken volledig traceerbaar testen met `€5.000,00` nep-geld voordat je ooit beslist over echt kapitaal.
 
 ---
 
 ## Core Architecture ("The All-Seeing Eye")
 
-1. **7-Agent Regime-Adaptive Alpha Ensemble** (`backend/strategies/ensemble.py`)
-   - **MTF & Macro Oculus (`mtf_macro`)** — `1h` + `15m` multi-timeframe trend alignment, cross-market crypto breadth, and live Crypto Fear & Greed guardrails.
-   - **Trend & Momentum (`trend`)** — EMA(9/21/55) ATR-normalized ribbon, MACD histogram impulse, and ADX confirmation.
-   - **Statistical Mean-Reversion (`mean_reversion`)** — Z-score vs SMA(20) & VWAP, Bollinger %B, Wilder RSI(14), and Keltner squeeze release awareness.
-   - **Orderbook Microstructure (`microstructure`)** — Live Coinbase L2 depth Orderbook Imbalance (`OBI`), Stoikov micro-price skew, spread quality, and Coinbase-vs-Kraken cross-venue basis.
-   - **News & Catalyst NLP (`news_sentiment`)** — Live Yahoo Finance, CNBC Markets, Cointelegraph & Google Finance Wire RSS ingestion with a 220+ term financial lexicon, negation/intensifier parsing, source credibility weighting, and 4-hour exponential time decay.
-   - **Volatility Breakout (`vol_breakout`)** — Prior-bar Donchian(20) channel breakout, volume surge confirmation, and ATR(7)/ATR(21) expansion.
-   - **Cross-Asset Lead-Lag (`cross_asset`)** — Bitcoin macro impulse spillover into altcoins (`ETH`, `SOL`, `XRP`, `LINK`, `AVAX`) and relative strength momentum.
+1. **Equities-First Universe & Live Multi-Source Feeds**
+   - **10 Primaire Aandelen & ETF's**: `NVDA`, `AAPL`, `MSFT`, `AMZN`, `META`, `TSLA`, `AMD`, `ASML` (Europese chipmachine-kampioen), `SPY` (S&P 500), `QQQ` (Nasdaq-100) met live `REGULAR` / `PRE` / `POST` / `CLOSED` marktstatus via Yahoo Finance (`1m`, `5m`, `15m`, `1h`, `1d`).
+   - **4 24/7 Crypto Companions**: `BTC-USD`, `ETH-USD`, `SOL-USD`, `LINK-USD` via live Coinbase Exchange L2 orderbooks & candles + Kraken cross-venue basis.
+   - **Live Macro & Nieuws**: Coinbase live `EUR/USD` FX, Alternative.me Crypto Fear & Greed Index, en 4 live RSS financiële nieuwskanalen (Yahoo Finance Equities, CNBC Markets, Google Finance Equities, Cointelegraph).
 
-2. **Built-In Self-Learning AI Brain & Temporal Knowledge Graph** (`backend/ai/`)
-   - **`MeridianAIBrain` (`adaptive_brain.py`)**: Online Bayesian Beta-Binomial + Exponential-Weights meta-learner updating per-`(agent, regime)` skill multipliers (`0.55x–1.75x`) after every closed trade.
-   - **Expected-Value & Fee-Edge Gate**: Vetoes any trade whose calibrated net Expected Value (`p_win * TP - (1 - p_win) * SL - roundtrip_costs`) falls below `min_ev_edge_bps` (default `10 bps`) or fights a strong `1h/15m` higher-timeframe trend.
-   - **`TemporalMemoryGraph` (`memory_graph.py`)**: Zero-dependency SQLite Knowledge Graph (`kg_nodes` + `kg_edges`) storing unlimited historical trades, market regimes, news catalysts, Fear & Greed buckets, and auto-distilled `(Symbol, Regime, Side)` `Lesson` nodes. Performs `< 2 ms` 2-hop Graph-RAG context retrieval so an optional LLM watcher has effectively unlimited memory in ~300 tokens.
-   - **`LLMStrategist` (`llm_strategist.py`)**: Optional event-driven 24/7 CIO veto overlay supporting **Google Gemini**, **OpenAI**, or **100% local Ollama** via `.env` (strict 4s timeout, fails open cleanly).
+2. **Institutional Equity Deep Research Engine (`backend/research/deep_research.py`)**
+   - Werkt op alle 10 aandelen én **elke willekeurige Amerikaanse ticker** die je intypt (`GOOGL`, `PLTR`, `JPM`, `NFLX`, ...).
+   - **Officiële U.S. SEC EDGAR Integratie (geen API-key nodig)**:
+     - Audited XBRL jaarcijfers & TTM-kwartaalcijfers (US-GAAP & IFRS-Full voor buitenlandse ADR's zoals `ASML`): Omzet + YoY-groei, Nettowinst & Nettomarge, Operationele Marge, Cash, Schuld, Verwaterde EPS, Market Cap en Trailing P/E.
+     - Laatste officiële SEC filings (`10-K`, `10-Q`, `8-K`, `20-F`, `6-K`, `Form 4` insider trades) met directe klikbare `sec.gov`-links.
+   - **1-Jaar Kwantitatieve Analyse**: 1D/5D/1M/3M/6M/1Y rendement, Alpha & OLS Beta t.o.v. `SPY`, 1Y Sharpe, Max Drawdown, 52-weken range, support/resistance pivots en `15m / 1h / 1d` trend-matrix.
+   - **4-Pijler Research Rating (0–100) + Bull/Bear Case + €5.000 Trade Plan + Export naar Markdown (`.md`)**.
 
-3. **Native EUR (`€5.000,00`) Asymmetric Paper Broker & Risk Manager** (`backend/execution/`)
-   - Live `EUR/USD` conversion from Coinbase while keeping exchange charts & L2 orderbooks in native quote prices.
-   - **Asymmetric Partial Take-Profit**: Automatically banks 45% of winning positions at `+1.6 ATR` and moves the stop-loss to **breakeven + fee buffer** so the remaining 55% rides as a risk-free runner.
-   - Volatility-targeted ATR + fractional Kelly sizing, daily drawdown circuit breaker (`3.5%`), max gross exposure guard (`80%`), and 1-click Emergency Kill Switch.
+3. **7-Agent Regime-Adaptive Alpha Ensemble + Zelflerend AI-Brein (`backend/strategies/`, `backend/ai/`)**
+   - **7 Alpha Agents**: `MTF & Macro Oculus`, `Trend & Momentum`, `Statistical Mean-Rev`, `Orderbook Microstructure`, `News & Catalyst NLP`, `Volatility Breakout`, en `Cross-Asset Lead-Lag` (`SPY`-benchmark voor aandelen, `BTC`-benchmark voor crypto).
+   - **`MeridianAIBrain`**: Online Bayesian Beta-Binomial + Hedge meta-learner die na elke gesloten trade leert welke agents per marktregime echt edge hebben (`0.55x–1.75x`), plus een strikte **Expected-Value & Fee-Edge Gate** en **Multi-Timeframe Conflict Filter**.
+   - **`TemporalMemoryGraph` (`backend/ai/memory_graph.py`)**: Zero-dependency SQLite Knowledge Graph (`kg_nodes` + `kg_edges`) voor **onbeperkt langetermijngeheugen** over weken en maanden heen. Haalt in `< 2 ms` via 2-hop Graph-RAG alleen de relevante historische `(Symbol, Regime, Side)`-lessen en nieuws-catalysts (~300 tokens) op.
+   - **`LLMStrategist` (`backend/ai/llm_strategist.py`)**: Optionele 24/7 event-driven CIO-vetolaag + Deep Research memo-synthese via **lokale Ollama**, **Google Gemini**, of **OpenAI**.
 
-4. **Cryptographically Verifiable 14-Day Experiment Tracker** (`backend/experiment/tracker.py`)
-   - Every trade entry, partial TP, exit, config change, and periodic equity snapshot is persisted in SQLite AND appended to a **SHA-256 hash-chained JSONL audit ledger** (`experiments/<experiment_id>/audit_chain.jsonl`).
-   - Compares your live EUR NAV against both **Bitcoin Buy & Hold** and an **Equal-Weight 6-Crypto Basket** over the exact same timestamps.
-   - Tracks **6 Institutional Live-Capital Readiness Gates** (Min 30 Closed Trades, Positive Alpha vs Basket, Sharpe >= 1.2, Max Drawdown <= 6%, Profit Factor >= 1.3, 100% Verified SHA-256 Chain).
-   - 1-click **Markdown Audit Report** and **JSON Audit Bundle** export right from the `Experiment` tab.
+4. **€5.000,00 EUR Paper Execution & SHA-256 Verifieerbare Experiment Audit Trail**
+   - Native **EUR (`€`)** boekhouding met live `EUR/USD` wisselkoers, realistische spread/slippage/fees, en **Asymmetric Partial Take-Profit** (45% winst pakken op `+1.6 ATR` en stop-loss naar breakeven + fees).
+   - Elke trade, AI-beslissing en equity-snapshot wordt gelogd in een **SHA-256 hash-chained JSONL audit log** (`experiments/<experiment_id>/audit_chain.jsonl`), compleet met `Verify chain` tamper-detectie, benchmark-vergelijking (`SPY`, Equities Basket, Crypto Basket) en **6 objectieve Live-Capital Readiness Gates**.
 
 ---
 
-## Quick Start (Lokaal op Mac / Linux / Windows)
+## Opzetten op jouw Apple M5 Pro (24 GB RAM) — Stap voor Stap
 
-### 1. Clone & Installeer Dependencies
+### Stap 1: Clone & Python Environment
 ```bash
 git clone https://github.com/StansPersonalHub/meridian-all-seeing-trader.git
 cd meridian-all-seeing-trader
 
 python3 -m venv .venv
-source .venv/bin/activate      # Windows PowerShell: .venv\Scripts\Activate.ps1
+source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. (Optioneel) Koppel een 24/7 AI LLM Watcher (Ollama / Gemini / OpenAI)
-Meridian werkt **direct out-of-the-box** met het ingebouwde zelflerende Bayesian Quant AI-brein + Knowledge Graph (geen API-key nodig).
-Wil je daarnaast een extra LLM-strategist als 24/7 CIO-vetolaag (gevoed met 2-hop Graph-RAG geheugen)?
+### Stap 2: (Aanbevolen op M5 Pro 24 GB) Koppel Gratis Lokale AI Watcher via Ollama
+Installeer [Ollama](https://ollama.com) op macOS en download **`qwen2.5:14b`** (ca. 9 GB RAM, ~1–2 sec responstijd op M5 Pro, ijzersterk in JSON + financieel nieuws):
+```bash
+ollama pull qwen2.5:14b
+```
+*(Alternatief voor ultra-licht achtergrondgebruik: `ollama pull gemma3:12b` of `qwen2.5:7b`.)*
 
+Maak je `.env` bestand aan:
 ```bash
 cp .env.example .env
-# Vul in .env één optie in:
-# - Lokaal & gratis met Ollama:  OLLAMA_URL=http://localhost:11434  +  OLLAMA_MODEL=qwen2.5:14b
-# - Of Google Gemini:            GEMINI_API_KEY=...
-# - Of OpenAI:                   OPENAI_API_KEY=...
 ```
+Zet in `.env`:
+```env
+OLLAMA_URL=http://localhost:11434
+OLLAMA_MODEL=qwen2.5:14b
+```
+*(Of gebruik `GEMINI_API_KEY=...` of `OPENAI_API_KEY=...` — of laat `.env` leeg om puur op het ingebouwde Bayesian Quant AI-brein + Knowledge Graph te draaien.)*
 
-### 3. Start Meridian & Open de Live Terminal
+### Stap 3: Start Meridian 24/7 voor je €5.000 14-Daagse Experiment
+**Direct starten:**
 ```bash
 python3 run.py
 ```
-Open vervolgens **`http://localhost:8000`** in je browser.
-
-### 4. Start je Schone €5.000,00 14-Daagse Experiment
-1. Klik in de bovenste balk op **`Experiment`**.
-2. Klik op **`New €5,000 trial`** (tweemaal klikken ter bevestiging) om een schone `EXP-YYYYMMDD-XXXX` SHA-256 audit-keten en benchmark-snapshot te starten.
-3. Laat Meridian 1–2 weken 24/7 draaien (zie hieronder).
-
----
-
-## 24/7 Draaien voor je 2-Weken Experiment
-
-### Optie A — Docker (Aanbevolen voor Mac / Linux / VPS)
+**Of 24/7 met automatische herstart (aanbevolen voor 2 weken, ook met `caffeinate` tegen slaapstand op Mac):**
+```bash
+chmod +x scripts/run_24_7.sh
+caffeinate -dimsu ./scripts/run_24_7.sh
+```
+**Of via Docker:**
 ```bash
 touch meridian.db
 docker compose up -d --build
-# Logs bekijken:
-docker compose logs -f
-```
-De SQLite-database (`meridian.db`) en de SHA-256 audit-keten (`experiments/`) worden automatisch persistent opgeslagen.
-
-### Optie B — 24/7 Auto-Restart Script in `tmux` (VPS / Linux / Mac)
-```bash
-chmod +x scripts/run_24_7.sh
-tmux new -s meridian './scripts/run_24_7.sh'
-# Detach met Ctrl+B, daarna D. Later terugkijken met:
-tmux attach -t meridian
 ```
 
-### Optie C — Met Lokale Ollama als Gratis 24/7 AI Watcher
-```bash
-# Installeer Ollama (https://ollama.com) en download een snel, sterk model:
-ollama pull qwen2.5:14b   # of llama3.2 voor lichtere laptops
-
-# Zet in .env:
-# OLLAMA_URL=http://localhost:11434
-# OLLAMA_MODEL=qwen2.5:14b
-
-python3 run.py
-```
+Open daarna **`http://localhost:8000`** in je browser:
+- **`Desk`** — Live aandelen (`NVDA` standaard) + crypto grafiek, 7-agent consensus, orderboek & posities.
+- **`Research`** — Klik elk aandeel (of typ eender welke US-ticker zoals `GOOGL`, `PLTR`, `ASML`) voor het complete **SEC EDGAR + 1Y Quant Deep Research Dossier** & Markdown-export.
+- **`Experiment`** — Klik **`New €5,000 trial`** om je schone 14-daagse SHA-256 audit-keten te starten en volg dagelijks je Alpha t.o.v. `SPY` & Basket, de AI Bayesian leermatrix, Knowledge Graph stats en de 6 Readiness Gates.
 
 ---
 
-## Tests & Verificatie
+## Tests
 ```bash
 pytest tests/ -v
 ```
-
-### Belangrijke API Endpoints
-- `GET /` — Live Obsidian & Champagne-Brass Terminal UI
-- `WS /ws/stream` — Real-time state, orderbooks, signals, macro & AI telemetry stream
-- `GET /api/experiment/status` — Live 14-day progress, EUR NAV, Alpha vs Benchmarks & Readiness Gates
-- `GET /api/experiment/verify` — Cryptographic SHA-256 integrity verification of the audit chain
-- `GET /api/experiment/report?format=markdown` — Downloadable scientific audit report (`.md` or `.json`)
-- `GET /api/graph/stats` & `GET /api/graph/context/{symbol}` — Temporal Knowledge Graph (Graph-RAG) inspection
-- `POST /api/backtest` — Zero-lookahead walk-forward historical backtesting on real exchange data

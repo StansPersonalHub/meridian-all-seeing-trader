@@ -513,9 +513,7 @@ def test_experiment_tracker_sha256_chain_tamper_detection_and_reports(tmp_path: 
             "BTC-USD": 100000.0,
             "ETH-USD": 3000.0,
             "SOL-USD": 200.0,
-            "XRP-USD": 2.0,
             "LINK-USD": 20.0,
-            "AVAX-USD": 40.0,
         }
         start_ticks = _make_crypto_ticks(start_prices)
 
@@ -550,14 +548,12 @@ def test_experiment_tracker_sha256_chain_tamper_detection_and_reports(tmp_path: 
         assert reloaded.verify_chain() == (True, 3, latest_hash)
 
         # Benchmark alpha calculation:
-        # BTC +10%, ETH +0%, SOL -10%, XRP +20%, LINK +0%, AVAX +10% => basket mean = +5.0%
+        # BTC +10%, ETH +10%, SOL -10%, LINK +10% => basket mean = +5.0%
         end_prices = {
             "BTC-USD": 110000.0,  # +10%
-            "ETH-USD": 3000.0,    #  0%
+            "ETH-USD": 3300.0,    # +10%
             "SOL-USD": 180.0,     # -10%
-            "XRP-USD": 2.4,       # +20%
-            "LINK-USD": 20.0,     #  0%
-            "AVAX-USD": 44.0,     # +10%
+            "LINK-USD": 22.0,     # +10%
         }
         end_ticks = _make_crypto_ticks(end_prices)
 

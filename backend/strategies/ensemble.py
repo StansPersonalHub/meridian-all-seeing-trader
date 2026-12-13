@@ -904,34 +904,38 @@ class AlphaEnsemble:
         btc_candles: list[Candle] | None,
     ) -> tuple[str, float, float, str, dict[str, Any]]:
         n = closes.size
-        is_alt_crypto = symbol in _NON_BTC_CRYPTO or (symbol.endswith("-USD") and not symbol.startswith("BTC"))
+        is_crypto = symbol.endswith("-USD")
+        is_alt_crypto = symbol in _NON_BTC_CRYPTO or (is_crypto and not symbol.startswith("BTC"))
+        is_non_spy_equity = (not is_crypto) and symbol.upper() != "SPY"
+        bench_label = "BTC" if is_crypto else "SPY"
+        mode_name = "btc_lead_lag" if is_crypto else "spy_lead_lag"
 
-        if is_alt_crypto and btc_candles is not None and len(btc_candles) >= 16 and n >= 16:
-            btc_c = np.fromiter((float(c.close) for c in btc_candles[-60:]), dtype=np.float64)
-            if btc_c.size >= 16 and btc_c[-6] > 0.0 and btc_c[-16] > 0.0 and closes[-6] > 0.0 and closes[-16] > 0.0:
-                btc_ret_5 = float(btc_c[-1] / btc_c[-6] - 1.0)
-                btc_ret_15 = float(btc_c[-1] / btc_c[-16] - 1.0)
+        if (is_alt_crypto or is_non_spy_equity) and btc_candles is not None and len(btc_candles) >= 16 and n >= 16:
+            bench_c = np.fromiter((float(c.close) for c in btc_candles[-60:]), dtype=np.float64)
+            if bench_c.size >= 16 and bench_c[-6] > 0.0 and bench_c[-16] > 0.0 and closes[-6] > 0.0 and closes[-16] > 0.0:
+                bench_ret_5 = float(bench_c[-1] / bench_c[-6] - 1.0)
+                bench_ret_15 = float(bench_c[-1] / bench_c[-16] - 1.0)
                 own_ret_5 = float(closes[-1] / closes[-6] - 1.0)
                 own_ret_15 = float(closes[-1] / closes[-16] - 1.0)
 
-                btc_tail = np.maximum(btc_c[-min(21, btc_c.size) :], 1e-12)
-                btc_rets = np.diff(np.log(btc_tail))
-                btc_vol = float(np.std(btc_rets, ddof=1)) if btc_rets.size >= 2 else 0.004
-                vol_scale = max(btc_vol * math.sqrt(5.0), 0.004)
+                bench_tail = np.maximum(bench_c[-min(21, bench_c.size) :], 1e-12)
+                bench_rets = np.diff(np.log(bench_tail))
+                bench_vol = float(np.std(bench_rets, ddof=1)) if bench_rets.size >= 2 else 0.004
+                vol_scale = max(bench_vol * math.sqrt(5.0), 0.004)
 
-                # Catch-up lag + BTC macro impulse alignment
-                lag_5 = btc_ret_5 - own_ret_5
-                macro_impulse = 0.60 * btc_ret_5 + 0.40 * btc_ret_15
+                # Catch-up lag + benchmark macro impulse alignment
+                lag_5 = bench_ret_5 - own_ret_5
+                macro_impulse = 0.60 * bench_ret_5 + 0.40 * bench_ret_15
 
                 catchup_term = math.tanh(lag_5 / (1.5 * vol_scale))
                 macro_term = math.tanh(macro_impulse / (2.0 * vol_scale))
                 score = _clip(0.55 * catchup_term + 0.45 * macro_term, -1.0, 1.0)
 
-                impulse_strength = min(1.0, abs(btc_ret_5) / (2.0 * vol_scale) + 0.30 * abs(lag_5) / vol_scale)
+                impulse_strength = min(1.0, abs(bench_ret_5) / (2.0 * vol_scale) + 0.30 * abs(lag_5) / vol_scale)
                 confidence = _clip(0.26 + 0.56 * impulse_strength, 0.20, 0.90)
 
                 rationale = (
-                    f"BTC 5b/15b impulse ({btc_ret_5 * 100:+.2f}%/{btc_ret_15 * 100:+.2f}%) vs "
+                    f"{bench_label} 5b/15b impulse ({bench_ret_5 * 100:+.2f}%/{bench_ret_15 * 100:+.2f}%) vs "
                     f"{symbol} ({own_ret_5 * 100:+.2f}%), catch-up gap {lag_5 * 100:+.2f}%."
                 )
                 return (
@@ -940,16 +944,19 @@ class AlphaEnsemble:
                     confidence,
                     rationale,
                     {
-                        "mode": "btc_lead_lag",
-                        "btc_ret_5_pct": round(btc_ret_5 * 100.0, 3),
-                        "btc_ret_15_pct": round(btc_ret_15 * 100.0, 3),
+                        "mode": mode_name,
+                        "benchmark": bench_label,
+                        "btc_ret_5_pct": round(bench_ret_5 * 100.0, 3),
+                        "btc_ret_15_pct": round(bench_ret_15 * 100.0, 3),
+                        "bench_ret_5_pct": round(bench_ret_5 * 100.0, 3),
+                        "bench_ret_15_pct": round(bench_ret_15 * 100.0, 3),
                         "own_ret_5_pct": round(own_ret_5 * 100.0, 3),
                         "own_ret_15_pct": round(own_ret_15 * 100.0, 3),
                         "catchup_lag_pct": round(lag_5 * 100.0, 3),
                     },
                 )
 
-        # BTC-USD, Equities, or fallback: multi-horizon relative strength + return autocorrelation
+        # BTC-USD, SPY, or fallback: multi-horizon relative strength + return autocorrelation
         if n < 10:
             return (
                 "cross_asset",

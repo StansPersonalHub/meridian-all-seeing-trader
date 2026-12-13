@@ -1,4 +1,4 @@
-"""Configuration and universe definitions for Meridian Quantitative Trading Desk."""
+"""Configuration and Equities-first universe definitions for Meridian All-Seeing Eye."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -6,13 +6,19 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 DB_PATH = BASE_DIR / "meridian.db"
 FRONTEND_DIR = BASE_DIR / "frontend"
+EXPERIMENTS_DIR = BASE_DIR / "experiments"
+
+SEC_USER_AGENT = "MeridianQuantResearch/2.0 (research@meridian-desk.local)"
+EUR_FX_URL = "https://api.coinbase.com/v2/exchange-rates?currency=EUR"
+FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=5"
 
 
 @dataclass(frozen=True)
 class SymbolSpec:
     symbol: str
     name: str
-    asset_class: str  # "crypto" | "equity"
+    asset_class: str  # "equity" | "crypto"
+    sector: str = "Market"
     coinbase_id: str | None = None
     kraken_pair: str | None = None
     yahoo_symbol: str | None = None
@@ -21,16 +27,119 @@ class SymbolSpec:
     qty_decimals: int = 4
 
 
+# Equities & ETFs FIRST (Primary Focus) + 24/7 Major Crypto Companion
 UNIVERSE: list[SymbolSpec] = [
-    # 24/7 Live Crypto Markets (Coinbase Exchange + Kraken cross-venue)
+    # --- Primary US & European Institutional Equities & ETFs ---
+    SymbolSpec(
+        symbol="NVDA",
+        name="NVIDIA",
+        asset_class="equity",
+        sector="Semiconductors & AI",
+        yahoo_symbol="NVDA",
+        keywords=("nvidia", "nvda", "blackwell", "rubin", "jensen huang", "gpu", "ai chips", "cuda"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="AAPL",
+        name="Apple",
+        asset_class="equity",
+        sector="Consumer Tech",
+        yahoo_symbol="AAPL",
+        keywords=("apple", "aapl", "iphone", "tim cook", "cupertino", "app store", "macbook"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="MSFT",
+        name="Microsoft",
+        asset_class="equity",
+        sector="Cloud & Enterprise AI",
+        yahoo_symbol="MSFT",
+        keywords=("microsoft", "msft", "azure", "satya nadella", "copilot", "windows"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="AMZN",
+        name="Amazon",
+        asset_class="equity",
+        sector="Cloud & E-Commerce",
+        yahoo_symbol="AMZN",
+        keywords=("amazon", "amzn", "aws", "andy jassy", "prime video", "e-commerce"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="META",
+        name="Meta Platforms",
+        asset_class="equity",
+        sector="Digital Ads & AI",
+        yahoo_symbol="META",
+        keywords=("meta platforms", "facebook", "instagram", "zuckerberg", "llama", "whatsapp"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="TSLA",
+        name="Tesla",
+        asset_class="equity",
+        sector="EV & Autonomy",
+        yahoo_symbol="TSLA",
+        keywords=("tesla", "tsla", "elon musk", "robotaxi", "cybertruck", "optimus", "fsd"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="AMD",
+        name="AMD",
+        asset_class="equity",
+        sector="Semiconductors",
+        yahoo_symbol="AMD",
+        keywords=("advanced micro devices", "lisa su", "epyc", "ryzen", "instinct mi"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="ASML",
+        name="ASML Holding",
+        asset_class="equity",
+        sector="European Lithography",
+        yahoo_symbol="ASML",
+        keywords=("asml", "euv lithography", "veldhoven", "chipmaking equipment"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="SPY",
+        name="S&P 500 ETF",
+        asset_class="equity",
+        sector="US Broad Market",
+        yahoo_symbol="SPY",
+        keywords=("s&p 500", "sp500", "spy", "wall street", "stocks", "fed", "federal reserve", "cpi", "inflation", "powell", "treasury", "rate cut", "payroll"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    SymbolSpec(
+        symbol="QQQ",
+        name="Nasdaq-100 ETF",
+        asset_class="equity",
+        sector="US Tech Index",
+        yahoo_symbol="QQQ",
+        keywords=("nasdaq", "qqq", "big tech", "magnificent seven", "tech stocks"),
+        price_decimals=2,
+        qty_decimals=3,
+    ),
+    # --- Secondary 24/7 Crypto Companion Markets ---
     SymbolSpec(
         symbol="BTC-USD",
         name="Bitcoin",
         asset_class="crypto",
+        sector="Digital Store of Value",
         coinbase_id="BTC-USD",
         kraken_pair="XBTUSD",
         yahoo_symbol="BTC-USD",
-        keywords=("bitcoin", "btc", "satoshi", "halving", "spot bitcoin", "bitcoin etf", "microstrategy", "strategy"),
+        keywords=("bitcoin", "btc", "satoshi", "halving", "spot bitcoin", "bitcoin etf", "microstrategy"),
         price_decimals=2,
         qty_decimals=5,
     ),
@@ -38,6 +147,7 @@ UNIVERSE: list[SymbolSpec] = [
         symbol="ETH-USD",
         name="Ethereum",
         asset_class="crypto",
+        sector="Smart Contracts",
         coinbase_id="ETH-USD",
         kraken_pair="ETHUSD",
         yahoo_symbol="ETH-USD",
@@ -49,88 +159,32 @@ UNIVERSE: list[SymbolSpec] = [
         symbol="SOL-USD",
         name="Solana",
         asset_class="crypto",
+        sector="High-Throughput L1",
         coinbase_id="SOL-USD",
         kraken_pair="SOLUSD",
         yahoo_symbol="SOL-USD",
-        keywords=("solana", "sol", "phantom", "jupiter", "jito", "solana etf"),
+        keywords=("solana", "phantom", "jupiter", "jito", "solana etf"),
         price_decimals=2,
         qty_decimals=3,
-    ),
-    SymbolSpec(
-        symbol="XRP-USD",
-        name="XRP",
-        asset_class="crypto",
-        coinbase_id="XRP-USD",
-        kraken_pair="XRPUSD",
-        yahoo_symbol="XRP-USD",
-        keywords=("xrp", "ripple", "rlusd"),
-        price_decimals=4,
-        qty_decimals=1,
     ),
     SymbolSpec(
         symbol="LINK-USD",
         name="Chainlink",
         asset_class="crypto",
+        sector="DeFi Infrastructure",
         coinbase_id="LINK-USD",
         kraken_pair="LINKUSD",
         yahoo_symbol="LINK-USD",
-        keywords=("chainlink", "link", "ccip", "price oracle", "blockchain oracle", "defi oracle"),
+        keywords=("chainlink", "ccip", "price oracle", "blockchain oracle", "defi oracle"),
         price_decimals=3,
-        qty_decimals=2,
-    ),
-    SymbolSpec(
-        symbol="AVAX-USD",
-        name="Avalanche",
-        asset_class="crypto",
-        coinbase_id="AVAX-USD",
-        kraken_pair="AVAXUSD",
-        yahoo_symbol="AVAX-USD",
-        keywords=("avalanche", "avax", "subnet"),
-        price_decimals=2,
-        qty_decimals=2,
-    ),
-    # US Equities & Macro Benchmarks (Yahoo Finance live/intraday)
-    SymbolSpec(
-        symbol="NVDA",
-        name="NVIDIA",
-        asset_class="equity",
-        yahoo_symbol="NVDA",
-        keywords=("nvidia", "nvda", "blackwell", "jensen huang", "gpu", "ai chips", "semiconductor"),
-        price_decimals=2,
-        qty_decimals=2,
-    ),
-    SymbolSpec(
-        symbol="AAPL",
-        name="Apple",
-        asset_class="equity",
-        yahoo_symbol="AAPL",
-        keywords=("apple", "aapl", "iphone", "tim cook", "cupertino"),
-        price_decimals=2,
-        qty_decimals=2,
-    ),
-    SymbolSpec(
-        symbol="SPY",
-        name="S&P 500 ETF",
-        asset_class="equity",
-        yahoo_symbol="SPY",
-        keywords=("s&p 500", "sp500", "spy", "wall street", "stocks", "fed", "federal reserve", "cpi", "inflation", "powell", "treasury", "rate cut", "payroll"),
-        price_decimals=2,
-        qty_decimals=2,
-    ),
-    SymbolSpec(
-        symbol="TSLA",
-        name="Tesla",
-        asset_class="equity",
-        yahoo_symbol="TSLA",
-        keywords=("tesla", "tsla", "elon musk", "ev", "robotaxi", "cybertruck"),
-        price_decimals=2,
         qty_decimals=2,
     ),
 ]
 
+DEFAULT_SYMBOL: str = "NVDA"
 SYMBOL_MAP: dict[str, SymbolSpec] = {s.symbol: s for s in UNIVERSE}
-CRYPTO_SYMBOLS: list[str] = [s.symbol for s in UNIVERSE if s.asset_class == "crypto"]
 EQUITY_SYMBOLS: list[str] = [s.symbol for s in UNIVERSE if s.asset_class == "equity"]
+CRYPTO_SYMBOLS: list[str] = [s.symbol for s in UNIVERSE if s.asset_class == "crypto"]
 
 DEFAULT_STRATEGY_WEIGHTS: dict[str, float] = {
     "mtf_macro": 0.22,
@@ -142,13 +196,21 @@ DEFAULT_STRATEGY_WEIGHTS: dict[str, float] = {
     "cross_asset": 0.07,
 }
 
-EXPERIMENTS_DIR = BASE_DIR / "experiments"
-EUR_FX_URL = "https://api.coinbase.com/v2/exchange-rates?currency=EUR"
-FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=5"
-
 NEWS_RSS_FEEDS: list[tuple[str, str]] = [
-    ("Yahoo Finance", "https://feeds.finance.yahoo.com/rss/2.0/headline?s=BTC-USD,ETH-USD,SOL-USD,NVDA,AAPL,SPY,TSLA&region=US&lang=en-US"),
-    ("CNBC Markets", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114"),
-    ("Cointelegraph", "https://cointelegraph.com/rss"),
-    ("Google Finance Wire", "https://news.google.com/rss/search?q=bitcoin+OR+ethereum+OR+solana+OR+stock+market+OR+federal+reserve&hl=en-US&gl=US&ceid=US:en"),
+    (
+        "Yahoo Finance Equities",
+        "https://feeds.finance.yahoo.com/rss/2.0/headline?s=NVDA,AAPL,MSFT,AMZN,META,TSLA,AMD,ASML,SPY,QQQ&region=US&lang=en-US",
+    ),
+    (
+        "CNBC Markets",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
+    ),
+    (
+        "Google Finance Equities",
+        "https://news.google.com/rss/search?q=NVIDIA+OR+Apple+OR+Microsoft+OR+ASML+OR+stock+market+OR+Federal+Reserve+OR+earnings&hl=en-US&gl=US&ceid=US:en",
+    ),
+    (
+        "Cointelegraph",
+        "https://cointelegraph.com/rss",
+    ),
 ]
