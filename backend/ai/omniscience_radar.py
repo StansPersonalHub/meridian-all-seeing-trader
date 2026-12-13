@@ -349,14 +349,36 @@ class OmniscienceRadar:
                         and cleaned not in n2t
                     ):
                         n2t[cleaned] = ticker
-                    # Also index distinct single-word brand names (e.g., "celestica", "broadcom", "vertiv", "palantir", "crowdstrike", "micron")
+                    # Only index a single-word brand alias if it is genuinely distinctive (>= 7 chars, not generic English)
                     tokens = cleaned.split()
+                    _GENERIC_FIRST_WORDS = GENERIC_NAME_STOPWORDS | {
+                        "reserve", "security", "securities", "community", "commercial", "industrial",
+                        "consumer", "exchange", "healthcare", "software", "network", "networks",
+                        "communications", "electronics", "automotive", "aerospace", "defense",
+                        "petroleum", "resources", "materials", "properties", "banking", "insurance",
+                        "investment", "investments", "management", "consulting", "analytics",
+                        "research", "entertainment", "retail", "logistics", "transport", "airlines",
+                        "shipping", "republic", "citizens", "peoples", "central", "northern",
+                        "southern", "eastern", "western", "midwest", "northwest", "southwest",
+                        "northeast", "southeast", "heritage", "farmers", "merchants", "bankers",
+                        "builders", "partners", "advisors", "alliance", "associated", "consolidated",
+                        "continental", "universal", "worldwide", "integrated", "advanced", "applied",
+                        "strategic", "innovative", "precision", "essential", "preferred", "superior",
+                        "progressive", "complete", "absolute", "dynamic", "quantum", "special",
+                    }
                     if (
-                        len(tokens) >= 1
+                        len(tokens) == 1
                         and len(tokens[0]) >= 6
-                        and tokens[0] not in GENERIC_NAME_STOPWORDS
+                        and tokens[0] not in _GENERIC_FIRST_WORDS
                         and tokens[0] not in n2t
-                        and len(tokens) <= 2
+                    ):
+                        n2t[tokens[0]] = ticker
+                    elif (
+                        len(tokens) == 2
+                        and len(tokens[0]) >= 7
+                        and tokens[0] not in _GENERIC_FIRST_WORDS
+                        and tokens[0] not in n2t
+                        and tokens[1] in {"semi", "semiconductor", "semiconductors", "therapeutics", "biosciences", "pharmaceuticals", "micro", "devices", "motors", "robotics", "avionics", "photonics", "labs", "bio"}
                     ):
                         n2t[tokens[0]] = ticker
 
