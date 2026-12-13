@@ -4079,3 +4079,391 @@ a {
 .watch-group-header .radar-tag {
   color: var(--accent-gold);
 }
+
+/* ==========================================================================
+   Elevated Architectural Craft, PAPER ONLY Safety Badge & 8-Tab Rail Fit
+   ========================================================================== */
+
+.panel {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+}
+
+.paper-only-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--pos);
+  background-color: var(--pos-dim);
+  border: 1px solid rgba(46, 184, 114, 0.3);
+  vertical-align: middle;
+}
+
+.nav-tab {
+  padding: 0 7px !important;
+  font-size: 11.5px !important;
+  gap: 5px !important;
+}
+
+.rail-metrics {
+  gap: 10px !important;
+}
+
+/* Global 10,338-Stock SEC Instant Search inside Watchlist Sidebar */
+.global-sec-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.global-sec-search-wrap > [data-icon] {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.global-sec-input {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px 0 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.global-sec-input::placeholder {
+  color: var(--text-muted);
+}
+
+.global-sec-input:focus {
+  outline: none;
+  border-color: rgba(212, 168, 83, 0.5);
+  background-color: var(--bg-elevated);
+}
+
+.global-sec-dropdown {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  max-height: 260px;
+  overflow-y: auto;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background-color: #14171F;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  padding: 4px;
+}
+
+.global-sec-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.global-sec-item:hover {
+  background-color: var(--bg-hover);
+}
+
+.global-sec-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.global-sec-item-tk {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-gold);
+}
+
+.global-sec-item-name {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 155px;
+}
+
+.global-sec-item-act {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.macro-cross-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-subtle);
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+/* Sub-second WebSocket Live Tick Micro-Flash */
+.tick-flash-up {
+  background-color: rgba(46, 184, 114, 0.14) !important;
+}
+
+.tick-flash-down {
+  background-color: rgba(224, 82, 82, 0.14) !important;
+}
+
+/* Live AI Cognition Ticker Ribbon on Desk */
+.thought-ribbon {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent-gold);
+  background-color: var(--bg-panel);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  min-height: 38px;
+}
+
+.thought-ribbon-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-gold);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.thought-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+}
+
+.thought-stage-pill.gold {
+  border-color: rgba(212, 168, 83, 0.35);
+  background-color: var(--accent-gold-dim);
+  color: var(--accent-gold);
+}
+
+.thought-stage-pill.pos {
+  border-color: rgba(46, 184, 114, 0.35);
+  background-color: var(--pos-dim);
+  color: var(--pos);
+}
+
+.thought-stage-pill.neg {
+  border-color: rgba(224, 82, 82, 0.35);
+  background-color: var(--neg-dim);
+  color: var(--neg);
+}
+
+.thought-ribbon-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.thought-ribbon-btn {
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   VIEW: LIVE MIND & INTERACTIVE KNOWLEDGE GRAPH
+   ========================================================================== */
+
+.mind-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(330px, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 1180px) {
+  .mind-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mind-graph-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mind-graph-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mind-canvas-wrap {
+  position: relative;
+  width: 100%;
+  height: 510px;
+  background-color: var(--bg-canvas);
+}
+
+.mind-canvas-wrap canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.mind-node-inspector {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  font-size: 12px;
+  min-height: 54px;
+}
+
+.mind-stream-panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: 646px;
+}
+
+.mind-stage-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: rgba(255, 255, 255, 0.015);
+}
+
+.mind-thought-feed {
+  flex: 1;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.thought-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.thought-card:hover {
+  border-color: var(--border-strong);
+  background-color: #1A1E27;
+}
+
+.thought-card.gold {
+  border-left: 2px solid var(--accent-gold);
+}
+
+.thought-card.pos {
+  border-left: 2px solid var(--pos);
+}
+
+.thought-card.neg {
+  border-left: 2px solid var(--neg);
+}
+
+.thought-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.thought-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.thought-sym-btn {
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-panel);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.thought-sym-btn:hover {
+  border-color: rgba(212, 168, 83, 0.55);
+  color: var(--accent-gold);
+}
+
+.thought-card-headline {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.thought-card-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}

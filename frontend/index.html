@@ -28,7 +28,7 @@
             height="30"
           />
           <div class="brand-meta">
-            <span class="brand-wordmark">Meridian</span>
+            <span class="brand-wordmark">Meridian <span class="paper-only-pill" title="Hardcoded simulated paper-trading mode only — zero real brokerage routing">PAPER ONLY</span></span>
             <span class="brand-telemetry">
               <span id="ws-status-dot" class="status-dot connecting" title="Feed connection status"></span>
               <span id="ws-status-label">Connecting</span>
@@ -44,6 +44,10 @@
           <button class="nav-tab active" data-view="desk" type="button">
             <span data-icon="activity" data-icon-size="13"></span>
             <span>Desk</span>
+          </button>
+          <button class="nav-tab" data-view="mind" type="button">
+            <span data-icon="network" data-icon-size="13"></span>
+            <span>Mind</span>
           </button>
           <button class="nav-tab" data-view="research" type="button">
             <span data-icon="fileSearch" data-icon-size="13"></span>
@@ -128,9 +132,27 @@
             <button class="seg-pill active" data-asset-filter="all" type="button">All</button>
             <button class="seg-pill" data-asset-filter="crypto" type="button">Crypto</button>
           </div>
+          <div class="global-sec-search-wrap">
+            <span data-icon="search" data-icon-size="13"></span>
+            <input
+              id="global-sec-search"
+              class="global-sec-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Add any of 10,338 US stocks..."
+              aria-label="Search any of 10,338 SEC public stocks to add to live desk"
+            />
+            <div id="global-sec-dropdown" class="global-sec-dropdown" hidden></div>
+          </div>
           <div class="macro-strip" aria-label="Live macro telemetry">
             <span id="macro-eur-usd" class="macro-fx mono">EUR/USD 1.0800</span>
             <span id="macro-fng-pill" class="macro-fng-pill neutral mono">F&amp;G -- · Neutral</span>
+          </div>
+          <div id="macro-cross-strip" class="macro-cross-strip mono" aria-label="Live VIX, 10Y yield, oil and gold">
+            <span id="macro-vix">VIX --</span>
+            <span id="macro-us10y">10Y --</span>
+            <span id="macro-oil">WTI --</span>
           </div>
         </div>
 
@@ -242,6 +264,20 @@
                 <div class="candle-canvas-wrap">
                   <canvas id="candlestick-canvas"></canvas>
                 </div>
+              </div>
+
+              <!-- Live AI Cognition Ticker Ribbon -->
+              <div id="desk-thought-ribbon" class="thought-ribbon" role="status" aria-live="polite">
+                <span class="thought-ribbon-badge">
+                  <span data-icon="network" data-icon-size="12"></span>
+                  <span>Live mind</span>
+                </span>
+                <span id="desk-thought-stage" class="thought-stage-pill gold">Oculus</span>
+                <span id="desk-thought-text" class="thought-ribbon-text">Monitoring 14 global news wires, 10,338 SEC stocks, and live market orderbooks...</span>
+                <span id="desk-thought-time" class="mono muted" style="font-size:10.5px;flex-shrink:0;">--:--:--</span>
+                <button id="btn-open-mind-from-desk" class="btn btn-sm thought-ribbon-btn" type="button">
+                  <span>Inspect mind</span>
+                </button>
               </div>
 
               <!-- Bottom Tabbed Dock -->
@@ -511,6 +547,62 @@
         <!-- ==============================================================
              VIEW 2: INSTITUTIONAL EQUITY DEEP RESEARCH
              ============================================================== -->
+        <!-- ==============================================================
+             VIEW 2: MIND (LIVE AI COGNITION & KNOWLEDGE GRAPH)
+             ============================================================== -->
+        <section id="view-mind" class="view-panel workspace-view">
+          <div class="mind-grid">
+            <!-- Left: Interactive 60fps Oculus Knowledge Graph -->
+            <div class="panel mind-graph-panel">
+              <div class="panel-header mind-graph-header">
+                <div class="panel-title-stack">
+                  <span class="panel-title">
+                    <span data-icon="network" data-icon-size="15" class="gold"></span>
+                    <span>All-Seeing Eye · Live Knowledge Graph</span>
+                  </span>
+                  <span id="mind-graph-stats" class="panel-subtitle">0 nodes · 0 edges · Real-time SQLite Graph-RAG unlimited memory</span>
+                </div>
+                <div class="segmented-pills" id="mind-graph-filters" role="tablist">
+                  <button class="seg-pill active" data-graph-filter="all" type="button">All links</button>
+                  <button class="seg-pill" data-graph-filter="causal" type="button">Causal ripples</button>
+                  <button class="seg-pill" data-graph-filter="news" type="button">News</button>
+                  <button class="seg-pill" data-graph-filter="trades" type="button">Trades</button>
+                </div>
+              </div>
+              <div class="mind-canvas-wrap">
+                <canvas id="mind-graph-canvas"></canvas>
+              </div>
+              <div id="mind-node-inspector" class="mind-node-inspector">
+                <span class="muted">Hover any node to trace causal connections. Click any stock, theme, or headline node to inspect details or jump directly to Deep Research / Desk.</span>
+              </div>
+            </div>
+
+            <!-- Right: Real-Time Streaming AI Thought & Reasoning Feed -->
+            <div class="panel mind-stream-panel">
+              <div class="panel-header">
+                <div class="panel-title-stack">
+                  <span class="panel-title">
+                    <span data-icon="cpu" data-icon-size="15" class="gold"></span>
+                    <span>Live AI cognition stream</span>
+                  </span>
+                  <span id="mind-stream-meta" class="panel-subtitle">Watch every causal link, EV gate, and paper fill live</span>
+                </div>
+                <span id="mind-stream-count" class="mono muted" style="font-size:11px;">0 thoughts</span>
+              </div>
+              <div id="mind-stage-filters" class="mind-stage-filters">
+                <button class="radar-theme-chip active" data-thought-stage="all" type="button">All</button>
+                <button class="radar-theme-chip" data-thought-stage="CAUSAL_LINK" type="button">Causal links</button>
+                <button class="radar-theme-chip" data-thought-stage="SIGNAL_EVAL" type="button">Signals</button>
+                <button class="radar-theme-chip" data-thought-stage="EV_GATE" type="button">EV gate</button>
+                <button class="radar-theme-chip" data-thought-stage="PAPER_EXEC" type="button">Paper exec</button>
+              </div>
+              <div id="mind-thought-feed" class="mind-thought-feed">
+                <div class="empty-state">Waiting for live AI cognition events...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section id="view-research" class="view-panel workspace-view">
           <!-- Research Command Bar -->
           <div class="panel research-cmd-panel">
@@ -681,11 +773,19 @@
               <div class="oculus-hero-actions">
                 <button id="btn-exp-report-md" class="btn btn-sm" type="button">
                   <span data-icon="fileText" data-icon-size="14"></span>
-                  <span>Export report (.md)</span>
+                  <span>Report (.md)</span>
                 </button>
                 <button id="btn-exp-report-json" class="btn btn-sm" type="button">
                   <span data-icon="download" data-icon-size="14"></span>
-                  <span>Export audit (.json)</span>
+                  <span>Audit (.json)</span>
+                </button>
+                <button id="btn-exp-audit-jsonl" class="btn btn-sm" type="button">
+                  <span data-icon="lock" data-icon-size="14"></span>
+                  <span>SHA-256 (.jsonl)</span>
+                </button>
+                <button id="btn-exp-verify-script" class="btn btn-sm" type="button">
+                  <span data-icon="shieldCheck" data-icon-size="14"></span>
+                  <span>Verifier (.py)</span>
                 </button>
                 <button id="btn-exp-new-trial" class="btn btn-primary btn-sm" type="button">
                   <span data-icon="refresh" data-icon-size="14"></span>

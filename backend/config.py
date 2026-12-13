@@ -8,6 +8,10 @@ DB_PATH = BASE_DIR / "meridian.db"
 FRONTEND_DIR = BASE_DIR / "frontend"
 EXPERIMENTS_DIR = BASE_DIR / "experiments"
 
+# HARD SAFETY INVARIANT: Meridian executes ONLY simulated paper trades (zero real brokerage routing).
+PAPER_TRADING_ONLY: bool = True
+MAX_DYNAMIC_POOL: int = 12
+
 SEC_USER_AGENT = "MeridianQuantResearch/2.0 (research@meridian-desk.local)"
 EUR_FX_URL = "https://api.coinbase.com/v2/exchange-rates?currency=EUR"
 FEAR_GREED_URL = "https://api.alternative.me/fng/?limit=5"
@@ -214,8 +218,28 @@ NEWS_RSS_FEEDS: list[tuple[str, str]] = [
         "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069",
     ),
     (
+        "CNBC Earnings",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839135",
+    ),
+    (
+        "CNBC Economy",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258",
+    ),
+    (
+        "CNBC World & Geopolitics",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362",
+    ),
+    (
         "MarketWatch Top",
         "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+    ),
+    (
+        "Federal Reserve Official",
+        "https://www.federalreserve.gov/feeds/press_all.xml",
+    ),
+    (
+        "US FDA Official",
+        "https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/press-releases/rss.xml",
     ),
     (
         "Google Finance Equities",
@@ -223,11 +247,11 @@ NEWS_RSS_FEEDS: list[tuple[str, str]] = [
     ),
     (
         "Google Catalysts",
-        "https://news.google.com/rss/search?q=stock+surge+OR+earnings+beat+OR+AI+infrastructure+OR+semiconductor+OR+biotech+FDA+OR+defense+contract&hl=en-US&gl=US&ceid=US:en",
+        "https://news.google.com/rss/search?q=stock+surge+OR+earnings+beat+OR+AI+infrastructure+OR+semiconductor+OR+biotech+FDA+OR+defense+contract+OR+merger+OR+acquisition&hl=en-US&gl=US&ceid=US:en",
     ),
     (
-        "Google Supply Chain",
-        "https://news.google.com/rss/search?q=energy+grid+OR+nuclear+power+OR+data+center+cooling+OR+copper+shortage+OR+small+cap+breakout&hl=en-US&gl=US&ceid=US:en",
+        "Google Supply Chain & Macro",
+        "https://news.google.com/rss/search?q=energy+grid+OR+nuclear+power+OR+data+center+cooling+OR+copper+shortage+OR+tariff+OR+oil+shock+OR+small+cap+breakout&hl=en-US&gl=US&ceid=US:en",
     ),
     (
         "Cointelegraph",

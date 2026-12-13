@@ -5,6 +5,7 @@
 
 import { icon } from './icons.js';
 import { CandlestickChart, EquityCurveChart, BacktestChart } from './charts.js';
+import { OculusGraphCanvas } from './mind_graph.js';
 
 /* ==========================================================================
    Universe & Domain Metadata (Mirrors backend/config.py)
@@ -104,6 +105,10 @@ const state = {
   radarThemeFilter: 'all',
   radarGemsOnly: true,
   radarLoading: false,
+  thoughtStream: [],
+  thoughtStageFilter: 'all',
+  graphTopology: { nodes: [], edges: [], total_nodes: 0, total_edges: 0 },
+  wsFeedLive: false,
 
   // Interactive UI controls
   ticketSide: 'BUY',
@@ -136,6 +141,7 @@ const state = {
 };
 
 let candleChart = null;
+let mindGraph = null;
 let equityChart = null;
 let sidebarSparkline = null;
 let backtestChart = null;
@@ -624,6 +630,18 @@ function applySnapshot(snap) {
   if (snap.radar && typeof snap.radar === 'object' && Object.keys(snap.radar).length) {
     state.radar = snap.radar;
   }
+  if (Array.isArray(snap.thought_stream)) {
+    state.thoughtStream = snap.thought_stream;
+  }
+  if (snap.graph_topology && Array.isArray(snap.graph_topology.nodes)) {
+    state.graphTopology = snap.graph_topology;
+    if (mindGraph) {
+      mindGraph.updateData(state.graphTopology, state.signals, state.dynamicSymbols);
+    }
+  }
+  if (typeof snap.ws_feed_live === 'boolean') {
+    state.wsFeedLive = snap.ws_feed_live;
+  }
   if (snap.ticks) state.ticks = snap.ticks;
   if (snap.signals) state.signals = snap.signals;
   if (snap.sentiments) state.sentiments = snap.sentiments;
@@ -708,7 +726,32 @@ function connectWebSocket() {
     ws.addEventListener('message', (event) => {
       try {
         const msg = JSON.parse(event.data);
-        if (msg && (msg.type === 'state_snapshot' || msg.ticks || msg.metrics)) {
+        if (!msg) return;
+        if (msg.type === 'tick_delta' && msg.symbol && msg.tick) {
+          const prevPrice = state.ticks[msg.symbol]?.price;
+          state.ticks[msg.symbol] = msg.tick;
+          state.lastLatencyMs = Number(msg.tick.latency_ms ?? 12);
+          updateConnectionIndicator();
+          if (state.activeView === 'desk' && msg.symbol === state.selectedSymbol) {
+            renderLiveDeskHeader();
+          }
+          // Fast targeted price update in watchlist row with subtle flash
+          const rowBtn = document.querySelector(`.watch-item[data-symbol="${CSS.escape(msg.symbol)}"]`);
+          if (rowBtn) {
+            const pEl = rowBtn.querySelector('.watch-price');
+            if (pEl) pEl.textContent = fmtPrice(msg.symbol, msg.tick.price);
+            if (prevPrice && msg.tick.price !== prevPrice) {
+              const cls = msg.tick.price > prevPrice ? 'tick-flash-up' : 'tick-flash-down';
+              rowBtn.classList.remove('tick-flash-up', 'tick-flash-down');
+              rowBtn.classList.add(cls);
+              setTimeout(() => rowBtn.classList.remove(cls), 240);
+            }
+          }
+        } else if (msg.type === 'thought_event' && msg.event) {
+          state.thoughtStream = [msg.event, ...(state.thoughtStream || [])].slice(0, 80);
+          renderDeskThoughtRibbon();
+          if (state.activeView === 'mind') renderMindThoughtFeed();
+        } else if (msg.type === 'state_snapshot' || msg.ticks || msg.metrics) {
           applySnapshot(msg);
         }
       } catch {
@@ -1128,6 +1171,13 @@ function renderMacroStrip() {
       fngEl.textContent = 'F&G -- · Neutral';
     }
   }
+
+  const vixEl = document.getElementById('macro-vix');
+  const y10El = document.getElementById('macro-us10y');
+  const oilEl = document.getElementById('macro-oil');
+  if (vixEl) vixEl.textContent = macro?.vix != null ? `VIX ${Number(macro.vix).toFixed(1)}` : 'VIX --';
+  if (y10El) y10El.textContent = macro?.us10y_yield != null ? `10Y ${Number(macro.us10y_yield).toFixed(2)}%` : '10Y --';
+  if (oilEl) oilEl.textContent = macro?.crude_oil != null ? `WTI $${Number(macro.crude_oil).toFixed(1)}` : 'WTI --';
 }
 
 function renderWatchlistRow(spec, openSyms) {
@@ -2814,7 +2864,8 @@ async function promoteRadarSymbol(symbol) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showToast(`${symbol} promoted to live trading desk & autonomous pool.`, 'success');
-    await hydrateInitialState();
+    await fetchInitialState();
+    populateSymbolSelects();
   } catch (err) {
     showToast(`Promote failed: ${err.message}`, 'error');
   }
@@ -2826,10 +2877,158 @@ async function unpromoteRadarSymbol(symbol) {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
     showToast(`${symbol} removed from dynamic radar pool.`, 'info');
-    await hydrateInitialState();
+    await fetchInitialState();
+    populateSymbolSelects();
   } catch (err) {
     showToast(`Remove failed: ${err.message}`, 'error');
   }
+}
+
+/* ==========================================================================
+   Rendering: Live AI Mind, Thought Ribbon & Knowledge Graph Inspector
+   ========================================================================== */
+
+function fmtThoughtStage(stage) {
+  const map = {
+    CAUSAL_LINK: 'Causal link',
+    RADAR_PROMOTE: 'Radar promote',
+    SIGNAL_EVAL: 'Signal eval',
+    EV_GATE: 'EV gate',
+    LLM_REVIEW: 'LLM review',
+    PAPER_EXEC: 'Paper exec',
+    BAYESIAN_LEARN: 'Bayesian learn',
+    NEWS_SCAN: 'News scan',
+  };
+  return map[stage] || stage || 'Oculus';
+}
+
+function fmtTimeMs(ts) {
+  if (!ts) return '--:--:--';
+  const d = new Date(Number(ts) * 1000);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const ss = String(d.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+function renderDeskThoughtRibbon() {
+  const stageEl = document.getElementById('desk-thought-stage');
+  const textEl = document.getElementById('desk-thought-text');
+  const timeEl = document.getElementById('desk-thought-time');
+  const latest = (state.thoughtStream || [])[0];
+  if (!latest) return;
+  if (stageEl) {
+    stageEl.textContent = fmtThoughtStage(latest.stage);
+    stageEl.className = `thought-stage-pill ${latest.sentiment || 'gold'}`;
+  }
+  if (textEl) {
+    textEl.textContent = latest.headline + (latest.detail ? ` — ${latest.detail}` : '');
+    textEl.title = textEl.textContent;
+  }
+  if (timeEl) {
+    timeEl.textContent = fmtTimeMs(latest.timestamp);
+  }
+}
+
+function renderMindThoughtFeed() {
+  const feedEl = document.getElementById('mind-thought-feed');
+  const countEl = document.getElementById('mind-stream-count');
+  if (!feedEl) return;
+
+  const all = state.thoughtStream || [];
+  const filtered =
+    state.thoughtStageFilter === 'all'
+      ? all
+      : all.filter((ev) => ev.stage === state.thoughtStageFilter);
+
+  if (countEl) {
+    countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'thought' : 'thoughts'}`;
+  }
+  if (!filtered.length) {
+    feedEl.innerHTML =
+      '<div class="empty-state">Monitoring live global news wires, 10,338 SEC issuers, and market regimes...</div>';
+    return;
+  }
+
+  feedEl.innerHTML = filtered
+    .slice(0, 50)
+    .map((ev) => {
+      const sentCls = ev.sentiment || 'neutral';
+      const symChip = ev.symbol
+        ? `<button class="thought-sym-btn" data-thought-sym="${escapeHtml(ev.symbol)}" type="button">${escapeHtml(ev.symbol)}</button>`
+        : '';
+      return `
+        <article class="thought-card ${sentCls}">
+          <div class="thought-card-top">
+            <div class="thought-card-meta">
+              <span class="thought-stage-pill ${sentCls}">${escapeHtml(fmtThoughtStage(ev.stage))}</span>
+              ${symChip}
+            </div>
+            <span class="mono muted" style="font-size:10.5px;">${fmtTimeMs(ev.timestamp)}</span>
+          </div>
+          <div class="thought-card-headline">${escapeHtml(ev.headline || '')}</div>
+          ${ev.detail ? `<div class="thought-card-detail">${escapeHtml(ev.detail)}</div>` : ''}
+        </article>
+      `;
+    })
+    .join('');
+}
+
+function renderMindNodeInspector(node, neighbors = [], edges = []) {
+  const box = document.getElementById('mind-node-inspector');
+  if (!box) return;
+  if (!node) {
+    box.innerHTML =
+      '<span class="muted">Hover any node to trace causal connections. Click any stock, theme, or headline node to inspect details or jump directly to Deep Research / Desk.</span>';
+    return;
+  }
+  const connText = neighbors
+    .slice(0, 6)
+    .map((n) => n.label)
+    .join(' · ');
+
+  let actionsHtml = '';
+  if (node.type === 'Symbol') {
+    const sym = node.label;
+    const isLive = Boolean(SYMBOL_MAP[sym]);
+    actionsHtml = `
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="btn btn-sm btn-primary" data-mind-research="${escapeHtml(sym)}" type="button">${icon('fileSearch', 12)} <span>Deep research</span></button>
+        ${
+          isLive
+            ? `<button class="btn btn-sm" data-mind-desk="${escapeHtml(sym)}" type="button">${icon('activity', 12)} <span>Open in Desk</span></button>`
+            : `<button class="btn btn-sm" data-mind-promote="${escapeHtml(sym)}" type="button">${icon('plus', 12)} <span>Promote to Desk</span></button>`
+        }
+      </div>
+    `;
+  }
+
+  box.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="thought-stage-pill gold">${escapeHtml(node.type)}</span>
+        <strong style="color:var(--text-primary);">${escapeHtml(node.label)}</strong>
+        <span class="mono muted" style="font-size:11px;">${edges.length} links</span>
+      </div>
+      ${connText ? `<span class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Connected: ${escapeHtml(connText)}</span>` : ''}
+    </div>
+    ${actionsHtml}
+  `;
+}
+
+function renderMindView() {
+  const statsEl = document.getElementById('mind-graph-stats');
+  const topo = state.graphTopology || { nodes: [], edges: [], total_nodes: 0, total_edges: 0 };
+  if (statsEl) {
+    const nTot = topo.total_nodes || topo.nodes.length || 0;
+    const eTot = topo.total_edges || topo.edges.length || 0;
+    const wsTag = state.wsFeedLive ? 'Sub-second WS live' : 'Fast sync';
+    statsEl.textContent = `${nTot} nodes · ${eTot} edges · ${wsTag} · Unlimited SQLite Graph-RAG memory`;
+  }
+  if (mindGraph) {
+    mindGraph.updateData(topo, state.signals, state.dynamicSymbols);
+  }
+  renderMindThoughtFeed();
 }
 
 function renderResearchView() {
@@ -3686,6 +3885,7 @@ function renderAll() {
 
   if (state.activeView === 'desk') {
     renderLiveDeskHeader();
+    renderDeskThoughtRibbon();
     renderConsensusCard();
     renderOrderbook();
     renderCompactFeed();
@@ -3693,8 +3893,11 @@ function renderAll() {
     renderDockEquity();
     updateOrderTicketPreview();
     updateCandlestickChart();
+  } else if (state.activeView === 'mind') {
+    renderMindView();
   } else if (state.activeView === 'research') {
     renderResearchQuickPills();
+    renderRadarPanel();
     renderResearchScreener();
   } else if (state.activeView === 'experiment') {
     renderExperiment();
@@ -3720,8 +3923,23 @@ function switchView(viewId) {
     panel.classList.toggle('active', panel.id === `view-${viewId}`);
   });
 
+  if (mindGraph) {
+    mindGraph.setVisible(viewId === 'mind');
+  }
+
   if (viewId === 'research') {
     fetchResearchScreener();
+    if (!state.radar) {
+      fetch('/api/radar/discoveries')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d) {
+            state.radar = d;
+            renderRadarPanel();
+          }
+        })
+        .catch(() => {});
+    }
     if (!state.researchInitialized) {
       fetchResearchDossier('NVDA', false);
     } else {
@@ -3739,6 +3957,8 @@ function switchView(viewId) {
     if (viewId === 'desk') {
       candleChart?.resize();
       if (state.activeDock === 'equity') equityChart?.resize();
+    } else if (viewId === 'mind') {
+      mindGraph?.setVisible(true);
     } else if (viewId === 'backtest') {
       backtestChart?.resize();
     }
@@ -4078,9 +4298,119 @@ function wireEvents() {
     const deskBtn = e.target.closest('[data-radar-open-desk]');
     if (deskBtn) {
       selectSymbol(deskBtn.dataset.radarOpenDesk);
-      setActiveView('desk');
+      switchView('desk');
     }
   });
+
+  // Live Mind & Knowledge Graph Controls + Desk Thought Ribbon
+  document.getElementById('btn-open-mind-from-desk')?.addEventListener('click', () => {
+    switchView('mind');
+  });
+  document.getElementById('mind-graph-filters')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-graph-filter]');
+    if (!btn) return;
+    document.querySelectorAll('#mind-graph-filters .seg-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    mindGraph?.setFilter(btn.dataset.graphFilter || 'all');
+  });
+  document.getElementById('mind-stage-filters')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-thought-stage]');
+    if (!chip) return;
+    document.querySelectorAll('#mind-stage-filters .radar-theme-chip').forEach((c) => c.classList.remove('active'));
+    chip.classList.add('active');
+    state.thoughtStageFilter = chip.dataset.thoughtStage || 'all';
+    renderMindThoughtFeed();
+  });
+  document.getElementById('mind-thought-feed')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-thought-sym]');
+    if (!btn) return;
+    const sym = btn.dataset.thoughtSym;
+    if (SYMBOL_MAP[sym]) {
+      selectSymbol(sym, true);
+    } else {
+      switchView('research');
+      fetchResearchDossier(sym, false);
+    }
+  });
+  document.getElementById('mind-node-inspector')?.addEventListener('click', (e) => {
+    const resBtn = e.target.closest('[data-mind-research]');
+    if (resBtn) {
+      switchView('research');
+      fetchResearchDossier(resBtn.dataset.mindResearch, false);
+      return;
+    }
+    const deskBtn = e.target.closest('[data-mind-desk]');
+    if (deskBtn) {
+      selectSymbol(deskBtn.dataset.mindDesk, true);
+      return;
+    }
+    const promBtn = e.target.closest('[data-mind-promote]');
+    if (promBtn) {
+      promoteRadarSymbol(promBtn.dataset.mindPromote);
+    }
+  });
+
+  // Global 10,338 SEC Stock Instant Search inside Watchlist Sidebar
+  let secSearchTimer = null;
+  const secInput = document.getElementById('global-sec-search');
+  const secDrop = document.getElementById('global-sec-dropdown');
+  if (secInput && secDrop) {
+    secInput.addEventListener('input', () => {
+      const q = secInput.value.trim();
+      clearTimeout(secSearchTimer);
+      if (!q) {
+        secDrop.hidden = true;
+        secDrop.innerHTML = '';
+        return;
+      }
+      secSearchTimer = setTimeout(async () => {
+        try {
+          const res = await fetch(`/api/radar/search?q=${encodeURIComponent(q)}&limit=10`);
+          if (!res.ok) return;
+          const data = await res.json();
+          const hits = data.matches || [];
+          if (!hits.length) {
+            secDrop.innerHTML = '<div class="empty-state" style="padding:10px;font-size:11px;">No SEC stock match</div>';
+            secDrop.hidden = false;
+            return;
+          }
+          secDrop.innerHTML = hits
+            .map(
+              (h) => `
+              <button class="global-sec-item" data-sec-add="${escapeHtml(h.symbol)}" type="button">
+                <span class="global-sec-item-main">
+                  <span class="global-sec-item-tk">${escapeHtml(h.symbol)}</span>
+                  <span class="global-sec-item-name">${escapeHtml(h.company_name)}</span>
+                </span>
+                <span class="global-sec-item-act">${SYMBOL_MAP[h.symbol] ? 'Open' : '+ Trade'}</span>
+              </button>`
+            )
+            .join('');
+          secDrop.hidden = false;
+        } catch {
+          // ignore transient search errors
+        }
+      }, 180);
+    });
+
+    secDrop.addEventListener('click', async (e) => {
+      const item = e.target.closest('[data-sec-add]');
+      if (!item) return;
+      const sym = item.dataset.secAdd;
+      secDrop.hidden = true;
+      secInput.value = '';
+      if (!SYMBOL_MAP[sym]) {
+        await promoteRadarSymbol(sym);
+      }
+      selectSymbol(sym, true);
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.global-sec-search-wrap')) {
+        secDrop.hidden = true;
+      }
+    });
+  }
 
   // Experiment Command Center Actions
   document.getElementById('btn-exp-report-md')?.addEventListener('click', () => {
@@ -4088,6 +4418,12 @@ function wireEvents() {
   });
   document.getElementById('btn-exp-report-json')?.addEventListener('click', () => {
     downloadExperimentReport('json');
+  });
+  document.getElementById('btn-exp-audit-jsonl')?.addEventListener('click', () => {
+    window.location.href = '/api/experiment/audit-jsonl';
+  });
+  document.getElementById('btn-exp-verify-script')?.addEventListener('click', () => {
+    window.location.href = '/api/experiment/verify-script';
   });
   document.getElementById('btn-exp-verify-chain')?.addEventListener('click', verifyAuditChain);
 
@@ -4331,6 +4667,13 @@ function init() {
   const btCanvas = document.getElementById('backtest-canvas');
   if (btCanvas) {
     backtestChart = new BacktestChart(btCanvas);
+  }
+
+  const mindCanvas = document.getElementById('mind-graph-canvas');
+  if (mindCanvas) {
+    mindGraph = new OculusGraphCanvas(mindCanvas, (node, neighbors, edges) => {
+      renderMindNodeInspector(node, neighbors, edges);
+    });
   }
 
   wireEvents();

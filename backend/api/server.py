@@ -349,6 +349,12 @@ async def get_graph_stats() -> dict[str, Any]:
     return engine.memory_graph.get_stats()
 
 
+@app.get("/api/graph/topology")
+async def get_graph_topology(limit: int = Query(default=90, ge=12, le=180)) -> dict[str, Any]:
+    engine = get_engine()
+    return engine.memory_graph.get_graph_topology(limit_nodes=limit)
+
+
 @app.get("/api/graph/context/{symbol}")
 async def get_graph_context(
     symbol: str,
@@ -368,9 +374,47 @@ async def get_graph_context(
     )
 
 
+@app.get("/api/experiment/verify-script")
+async def download_verify_script() -> Response:
+    from backend.config import BASE_DIR
+
+    script_path = BASE_DIR / "scripts" / "verify_audit.py"
+    if not script_path.exists():
+        raise HTTPException(status_code=404, detail="Verifier script not found")
+    return Response(
+        content=script_path.read_text(encoding="utf-8"),
+        media_type="text/x-python; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="verify_audit.py"'},
+    )
+
+
+@app.get("/api/experiment/audit-jsonl")
+async def download_audit_jsonl() -> Response:
+    engine = get_engine()
+    chain_path = engine.experiment.chain_path
+    content = chain_path.read_text(encoding="utf-8") if chain_path.exists() else ""
+    return Response(
+        content=content,
+        media_type="application/x-ndjson; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{engine.experiment.experiment_id}_audit_chain.jsonl"'
+        },
+    )
+
+
 # ------------------------------------------------------------------
 # All-Seeing Eye — 10,338-Stock Omniscience Radar & Promotion Endpoints
 # ------------------------------------------------------------------
+
+
+@app.get("/api/radar/search")
+async def search_sec_stocks(
+    q: str = Query(default="", min_length=1, max_length=40),
+    limit: int = Query(default=12, ge=1, le=30),
+) -> dict[str, Any]:
+    engine = get_engine()
+    matches = await engine.radar.search_sec_universe(q, limit=limit)
+    return {"query": q, "total_sec_universe": len(engine.radar.ticker_to_company), "matches": matches}
 
 
 @app.get("/api/radar/discoveries")

@@ -435,6 +435,94 @@ class TemporalMemoryGraph:
             "recent_lessons": top_lessons,
         }
 
+    def get_graph_topology(self, limit_nodes: int = 90) -> dict[str, Any]:
+        """Return recent live nodes and edges formatted for interactive Knowledge Graph visualization."""
+        limit_nodes = max(12, min(180, int(limit_nodes)))
+        with self._lock:
+            # Prioritize Themes, Symbols, Lessons, TradeEpisodes, Regimes, then freshest NewsEvents
+            node_rows = self._conn.execute(
+                """
+                SELECT node_id, node_type, label, props_json, updated_at
+                FROM kg_nodes
+                ORDER BY
+                    CASE node_type
+                        WHEN 'Theme' THEN 1
+                        WHEN 'Lesson' THEN 2
+                        WHEN 'TradeEpisode' THEN 3
+                        WHEN 'Symbol' THEN 4
+                        WHEN 'Regime' THEN 5
+                        WHEN 'Catalyst' THEN 6
+                        WHEN 'NewsEvent' THEN 7
+                        ELSE 8
+                    END ASC,
+                    updated_at DESC
+                LIMIT ?
+                """,
+                (limit_nodes,),
+            ).fetchall()
+
+            nodes_map: dict[str, dict[str, Any]] = {}
+            for nid, ntype, label, props_raw, updated_at in node_rows:
+                try:
+                    props = json.loads(props_raw) if props_raw else {}
+                except Exception:
+                    props = {}
+                nodes_map[nid] = {
+                    "id": nid,
+                    "type": ntype,
+                    "label": label,
+                    "props": props,
+                    "updated_at": float(updated_at),
+                    "degree": 0,
+                }
+
+            if not nodes_map:
+                return {"nodes": [], "edges": [], "total_nodes": 0, "total_edges": 0}
+
+            placeholders = ",".join("?" for _ in nodes_map)
+            ids = list(nodes_map.keys())
+            edge_rows = self._conn.execute(
+                f"""
+                SELECT src_id, rel, dst_id, weight, props_json, created_at
+                FROM kg_edges
+                WHERE src_id IN ({placeholders}) AND dst_id IN ({placeholders})
+                ORDER BY created_at DESC
+                LIMIT 260
+                """,
+                ids + ids,
+            ).fetchall()
+
+            edges: list[dict[str, Any]] = []
+            for src, rel, dst, weight, props_raw, created_at in edge_rows:
+                try:
+                    props = json.loads(props_raw) if props_raw else {}
+                except Exception:
+                    props = {}
+                edges.append(
+                    {
+                        "src": src,
+                        "dst": dst,
+                        "rel": rel,
+                        "weight": round(float(weight), 4),
+                        "props": props,
+                        "created_at": float(created_at),
+                    }
+                )
+                if src in nodes_map:
+                    nodes_map[src]["degree"] += 1
+                if dst in nodes_map:
+                    nodes_map[dst]["degree"] += 1
+
+            total_nodes = int(self._conn.execute("SELECT COUNT(*) FROM kg_nodes").fetchone()[0])
+            total_edges = int(self._conn.execute("SELECT COUNT(*) FROM kg_edges").fetchone()[0])
+
+        return {
+            "nodes": list(nodes_map.values()),
+            "edges": edges,
+            "total_nodes": total_nodes,
+            "total_edges": total_edges,
+        }
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

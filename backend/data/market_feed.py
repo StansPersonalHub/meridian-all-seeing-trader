@@ -395,6 +395,31 @@ class MarketFeed:
 
         clamped_sentiment = round(max(-1.0, min(1.0, float(avg_news_sentiment))), 4)
 
+        # 4. Live Cross-Asset Macro Gauges: VIX, US 10Y Yield, WTI Crude Oil, Gold Futures
+        async def _yahoo_last(ticker_enc: str, fallback: float | None) -> float | None:
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker_enc}"
+            payload, _ = await self._request_json(url, params={"interval": "1d", "range": "5d"})
+            if not isinstance(payload, dict):
+                return fallback
+            try:
+                res = (payload.get("chart") or {}).get("result") or []
+                if not res:
+                    return fallback
+                meta = res[0].get("meta") or {}
+                px = meta.get("regularMarketPrice")
+                if px is not None and float(px) > 0:
+                    return round(float(px), 2)
+            except Exception:
+                pass
+            return fallback
+
+        vix_val, us10y_val, oil_val, gold_val = await asyncio.gather(
+            _yahoo_last("%5EVIX", self.macro_context.vix),
+            _yahoo_last("%5ETNX", self.macro_context.us10y_yield),
+            _yahoo_last("CL=F", self.macro_context.crude_oil),
+            _yahoo_last("GC=F", self.macro_context.gold_price),
+        )
+
         self.macro_context = MacroContext(
             eur_usd_rate=eur_usd_rate,
             fear_greed_value=fg_value,
@@ -403,6 +428,10 @@ class MarketFeed:
             crypto_breadth_pct=crypto_breadth_pct,
             median_1h_return_pct=median_1h_return_pct,
             avg_news_sentiment=clamped_sentiment,
+            vix=vix_val,
+            us10y_yield=us10y_val,
+            crude_oil=oil_val,
+            gold_price=gold_val,
             updated_at=time.time(),
         )
         return self.macro_context

@@ -6,9 +6,11 @@ backtesting, and real-time WebSocket state streaming.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
+import uuid
 from collections import deque
 from typing import Any
 
@@ -19,7 +21,16 @@ from backend.ai.llm_strategist import LLMStrategist
 from backend.ai.memory_graph import TemporalMemoryGraph
 from backend.ai.omniscience_radar import OmniscienceRadar
 from backend.backtest.engine import BacktestEngine
-from backend.config import DB_PATH, DEFAULT_STRATEGY_WEIGHTS, EQUITY_SYMBOLS, SYMBOL_MAP, UNIVERSE
+from backend.config import (
+    CRYPTO_SYMBOLS,
+    DB_PATH,
+    DEFAULT_STRATEGY_WEIGHTS,
+    EQUITY_SYMBOLS,
+    MAX_DYNAMIC_POOL,
+    PAPER_TRADING_ONLY,
+    SYMBOL_MAP,
+    UNIVERSE,
+)
 from backend.data.market_feed import MarketFeed
 from backend.data.storage import MeridianStorage
 from backend.execution.broker import PaperBroker
@@ -53,7 +64,7 @@ logger = logging.getLogger("meridian.engine")
 class TradingEngine:
     """Central autonomous coordinator for Meridian Quantitative Trading Desk v2.0."""
 
-    TICK_INTERVAL_S = 2.5
+    TICK_INTERVAL_S = 1.2
     CANDLE_INTERVAL_S = 20.0
     NEWS_INTERVAL_S = 45.0
     MACRO_HTF_INTERVAL_S = 60.0
@@ -102,7 +113,11 @@ class TradingEngine:
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
         self.decision_log: deque[DecisionLogEntry] = deque(maxlen=120)
+        self.thought_stream: deque[dict[str, Any]] = deque(maxlen=80)
+        self._last_thought_dedupe: dict[str, float] = {}
         self._last_skip_log: dict[tuple[str, str], float] = {}
+        self.ws_feed_live: bool = False
+        self._last_ws_tick_push: dict[str, float] = {}
 
         self.start_time: float = time.time()
         self._last_equity_record_ts: float = 0.0
@@ -338,12 +353,20 @@ class TradingEngine:
             logger.warning("Initial evaluation pass failed: %s", exc)
 
         self._tasks = [
+            asyncio.create_task(self._coinbase_ws_loop(), name="meridian_coinbase_ws"),
             asyncio.create_task(self._tick_loop(), name="meridian_tick_loop"),
             asyncio.create_task(self._candle_loop(), name="meridian_candle_loop"),
             asyncio.create_task(self._news_loop(), name="meridian_news_loop"),
             asyncio.create_task(self._macro_and_htf_loop(), name="meridian_macro_htf_loop"),
             asyncio.create_task(self._omniscience_loop(), name="meridian_omniscience_loop"),
         ]
+        self._emit_thought(
+            stage="SIGNAL_EVAL",
+            headline="Meridian All-Seeing Eye online (PAPER TRADING ONLY · €5,000 trial)",
+            detail="Live Coinbase WebSocket, Yahoo Finance equities, 9 news wires, 10,338 SEC directory, and Temporal Knowledge Graph active.",
+            sentiment="gold",
+            dedupe_s=0.0,
+        )
         logger.info("Meridian TradingEngine online with %d background loops", len(self._tasks))
 
     async def stop(self) -> None:
@@ -516,6 +539,29 @@ class TradingEngine:
                         record_ai_stats=True,
                     )
                     self.signals[sym] = sig
+                    # Emit live AI cognition thoughts on notable signals / EV-gate decisions
+                    if sig.ai_verdict in ("APPROVE", "VETO_LOW_EV", "VETO_MTF_CONFLICT"):
+                        self._emit_thought(
+                            stage="EV_GATE",
+                            symbol=sym,
+                            headline=f"{sym} {sig.action} -> {sig.ai_verdict} (Net EV {sig.expected_edge_bps:+.1f} bps)",
+                            detail=sig.ai_thesis or sig.rationale,
+                            sentiment="pos" if sig.ai_verdict == "APPROVE" else "gold",
+                            metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1), "htf": round(sig.htf_bias, 2)},
+                            dedupe_s=35.0,
+                        )
+                    elif abs(sig.composite_score) >= 14.0:
+                        top_ag = sorted(sig.agents, key=lambda a: abs(a.weighted_contribution), reverse=True)[:2]
+                        drivers = ", ".join(f"{a.display_name} ({a.weighted_contribution:+.1f})" for a in top_ag)
+                        self._emit_thought(
+                            stage="SIGNAL_EVAL",
+                            symbol=sym,
+                            headline=f"{sym} {sig.regime.replace('_', ' ')} · Score {sig.composite_score:+.1f}/100 (MTF {sig.htf_bias:+.2f})",
+                            detail=f"Top drivers: {drivers}. {sig.rationale}",
+                            sentiment="pos" if sig.composite_score > 0 else "neg",
+                            metrics={"score": round(sig.composite_score, 1), "rsi": round(sig.rsi_14, 1), "adx": round(sig.adx_14, 1)},
+                            dedupe_s=45.0,
+                        )
                 except Exception as exc:
                     logger.warning("Ensemble evaluation failed for %s: %s", sym, exc)
 
@@ -537,6 +583,15 @@ class TradingEngine:
                     tr.symbol,
                     (sig.regime if sig else "MEAN_REVERTING", {}),
                 )
+                self._emit_thought(
+                    stage="PAPER_EXEC",
+                    symbol=tr.symbol,
+                    headline=f"PAPER ONLY · {tr.action} {tr.side} {tr.symbol} ({tr.realized_pnl:+.2f} {ccy})",
+                    detail=f"Filled @ {tr.fill_price:.2f} ({tr.slippage_bps:.2f} bps slip, {tr.fee_usd:.2f} {ccy} fee). {tr.rationale}",
+                    sentiment="pos" if tr.realized_pnl >= 0 else "neg",
+                    metrics={"pnl": round(tr.realized_pnl, 2), "slip_bps": round(tr.slippage_bps, 2)},
+                    dedupe_s=0.0,
+                )
                 if entry_votes:
                     self.ai_brain.record_trade_outcome(
                         regime=entry_regime,
@@ -545,6 +600,14 @@ class TradingEngine:
                         realized_pnl_pct=tr.realized_pnl_pct,
                     )
                     ai_learned = True
+                    self._emit_thought(
+                        stage="BAYESIAN_LEARN",
+                        symbol=tr.symbol,
+                        headline=f"Bayesian weights updated from {tr.symbol} {tr.side} ({tr.realized_pnl_pct:+.2f}%)",
+                        detail=f"Regime {entry_regime} posteriors & Temporal Knowledge Graph Lesson node updated.",
+                        sentiment="gold",
+                        dedupe_s=0.0,
+                    )
                 try:
                     self.experiment.append_event(
                         "TRADE_CLOSED",
@@ -919,6 +982,15 @@ class TradingEngine:
                 expected_edge_bps=sig.expected_edge_bps,
             )
         )
+        self._emit_thought(
+            stage="PAPER_EXEC",
+            symbol=sym,
+            headline=f"PAPER ONLY · OPEN {side} {sym} {qty} @ {trade.fill_price:.{spec.price_decimals}f}",
+            detail=f"SL {sig.stop_loss:.{spec.price_decimals}f} / TP {sig.take_profit:.{spec.price_decimals}f} · {trade.slippage_bps:.2f} bps slip · {sig.ai_thesis}",
+            sentiment="pos" if side == "LONG" else "neg",
+            metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1)},
+            dedupe_s=0.0,
+        )
         return trade
 
     def _current_risk_state_unlocked(self) -> RiskState:
@@ -943,6 +1015,64 @@ class TradingEngine:
     async def unregister_ws(self, ws: WebSocket) -> None:
         async with self._ws_lock:
             self._ws_clients.discard(ws)
+
+    def _emit_thought(
+        self,
+        stage: str,
+        headline: str,
+        detail: str = "",
+        symbol: str | None = None,
+        sentiment: str = "neutral",
+        metrics: dict[str, Any] | None = None,
+        dedupe_s: float = 12.0,
+    ) -> dict[str, Any] | None:
+        now = time.time()
+        dedupe_key = f"{stage}:{symbol or ''}:{headline[:70]}"
+        if dedupe_s > 0.0:
+            prev = self._last_thought_dedupe.get(dedupe_key, 0.0)
+            if (now - prev) < dedupe_s:
+                return None
+        self._last_thought_dedupe[dedupe_key] = now
+        ev = {
+            "id": uuid.uuid4().hex[:10],
+            "timestamp": now,
+            "stage": stage,
+            "symbol": symbol,
+            "headline": headline[:180],
+            "detail": detail[:320],
+            "sentiment": sentiment,
+            "metrics": metrics or {},
+        }
+        self.thought_stream.appendleft(ev)
+        # Fire-and-forget live push to connected browser WebSockets
+        if self._ws_clients:
+            try:
+                asyncio.get_running_loop().create_task(
+                    self.broadcast_event({"type": "thought_event", "event": ev})
+                )
+            except RuntimeError:
+                pass
+        return ev
+
+    async def broadcast_event(self, payload: dict[str, Any]) -> None:
+        """Push an ultra-low-latency incremental WebSocket frame (tick_delta or thought_event)."""
+        async with self._ws_lock:
+            clients = list(self._ws_clients)
+        if not clients:
+            return
+        dead: list[WebSocket] = []
+
+        async def _send_one(ws: WebSocket) -> None:
+            try:
+                await asyncio.wait_for(ws.send_json(payload), timeout=1.5)
+            except Exception:
+                dead.append(ws)
+
+        await asyncio.gather(*(_send_one(ws) for ws in clients), return_exceptions=True)
+        if dead:
+            async with self._ws_lock:
+                for ws in dead:
+                    self._ws_clients.discard(ws)
 
     async def broadcast_snapshot(self) -> None:
         async with self._ws_lock:
@@ -971,7 +1101,7 @@ class TradingEngine:
     # ------------------------------------------------------------------
 
     async def get_snapshot(self) -> dict[str, Any]:
-        """Build the full real-time state snapshot including v2.0 macro, AI brain, and experiment status."""
+        """Build the full real-time state snapshot including v2.0 macro, AI brain, thought stream, and graph."""
         now = time.time()
         ticks = self.market_feed.get_all_ticks()
         sentiments = self.news_engine.get_all_sentiments()
@@ -999,6 +1129,9 @@ class TradingEngine:
 
         return {
             "type": "state_snapshot",
+            "paper_only": PAPER_TRADING_ONLY,
+            "execution_mode": "PAPER_ONLY_LIVE_DATA",
+            "ws_feed_live": self.ws_feed_live,
             "timestamp": now,
             "server_uptime_s": round(max(0.0, now - self.start_time), 2),
             "avg_latency_ms": round(self.market_feed.get_avg_latency_ms(), 2),
@@ -1010,6 +1143,8 @@ class TradingEngine:
             "experiment": exp_status.model_dump(),
             "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
+            "graph_topology": self.memory_graph.get_graph_topology(limit_nodes=72),
+            "thought_stream": list(self.thought_stream)[:60],
             "dynamic_symbols": [
                 {
                     "symbol": s.symbol,
@@ -1713,9 +1848,110 @@ class TradingEngine:
     # All-Seeing Eye — 10,338-Stock Omniscience Radar & Dynamic Promotion
     # ------------------------------------------------------------------
 
+    async def _coinbase_ws_loop(self) -> None:
+        """Native sub-second Coinbase Exchange WebSocket ticker feed for near-zero-latency crypto updates."""
+        try:
+            import websockets
+        except ImportError:
+            logger.info("websockets package not installed; using fast REST polling.")
+            return
+
+        ws_url = "wss://ws-feed.exchange.coinbase.com"
+        product_ids = [SYMBOL_MAP[s].coinbase_id for s in CRYPTO_SYMBOLS if SYMBOL_MAP[s].coinbase_id]
+        backoff = 1.0
+
+        while self._running:
+            try:
+                async with websockets.connect(
+                    ws_url, open_timeout=6.0, ping_interval=20.0, ping_timeout=10.0
+                ) as ws:
+                    await ws.send(
+                        json.dumps(
+                            {
+                                "type": "subscribe",
+                                "product_ids": product_ids,
+                                "channels": ["ticker"],
+                            }
+                        )
+                    )
+                    self.ws_feed_live = True
+                    backoff = 1.0
+                    logger.info("Native Coinbase Exchange WebSocket live for %s", ", ".join(product_ids))
+
+                    async for raw in ws:
+                        if not self._running:
+                            break
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
+                        if msg.get("type") != "ticker":
+                            continue
+                        sym = str(msg.get("product_id", ""))
+                        if sym not in SYMBOL_MAP:
+                            continue
+                        try:
+                            price = float(msg["price"])
+                            bid = float(msg.get("best_bid") or price)
+                            ask = float(msg.get("best_ask") or price)
+                            open_24h = float(msg.get("open_24h") or price)
+                            high_24h = float(msg.get("high_24h") or price)
+                            low_24h = float(msg.get("low_24h") or price)
+                            vol_24h = float(msg.get("volume_24h") or 0.0)
+                        except (KeyError, ValueError, TypeError):
+                            continue
+                        if price <= 0.0:
+                            continue
+                        now = time.time()
+                        chg_24h = ((price - open_24h) / open_24h) * 100.0 if open_24h > 0 else 0.0
+                        mid = 0.5 * (bid + ask) if (bid > 0 and ask > 0) else price
+                        spread_bps = ((ask - bid) / mid) * 10000.0 if (mid > 0 and ask >= bid) else 0.0
+                        prev = self.market_feed.ticks.get(sym)
+                        spec = SYMBOL_MAP[sym]
+                        updated = prev.model_copy(
+                            update={
+                                "price": price,
+                                "bid": bid,
+                                "ask": ask,
+                                "spread_bps": round(spread_bps, 4),
+                                "change_24h_pct": round(chg_24h, 4),
+                                "volume_24h": vol_24h,
+                                "high_24h": high_24h,
+                                "low_24h": low_24h,
+                                "timestamp": now,
+                                "latency_ms": 12.0,
+                                "market_state": "24/7",
+                                "market_open": True,
+                            }
+                        ) if prev is not None else None
+                        if updated is not None:
+                            self.market_feed.ticks[sym] = updated
+                            # Push sub-second tick delta (throttled cleanly to 180ms/symbol)
+                            last_push = self._last_ws_tick_push.get(sym, 0.0)
+                            if self._ws_clients and (now - last_push) >= 0.18:
+                                self._last_ws_tick_push[sym] = now
+                                asyncio.create_task(
+                                    self.broadcast_event(
+                                        {
+                                            "type": "tick_delta",
+                                            "symbol": sym,
+                                            "tick": updated.model_dump(),
+                                            "timestamp": now,
+                                        }
+                                    )
+                                )
+            except asyncio.CancelledError:
+                self.ws_feed_live = False
+                raise
+            except Exception as exc:
+                self.ws_feed_live = False
+                logger.warning("Coinbase WS disconnected (%s); reconnecting in %.1fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(15.0, backoff * 1.8)
+
     async def _omniscience_loop(self) -> None:
         """Periodically scan all 10,338 SEC stocks + 12 causal supply-chain themes from live news."""
-        await asyncio.sleep(3.0)
+        await asyncio.sleep(2.0)
         while self._running:
             try:
                 await self.run_radar_scan()
@@ -1744,9 +1980,21 @@ class TradingEngine:
             max_discoveries=14,
         )
 
+        # Emit live cognition thoughts for top discoveries & active causal themes
+        for disc in snapshot.get("discoveries", [])[:4]:
+            self._emit_thought(
+                stage="CAUSAL_LINK",
+                symbol=disc["symbol"],
+                headline=f"{disc['symbol']} ({disc['direction']}, conv {disc['conviction_score']:.0f}/100) via {disc['theme']}",
+                detail=disc.get("causal_chain", ""),
+                sentiment="pos" if disc["direction"] == "LONG" else "neg",
+                metrics={"price": disc.get("price"), "chg_1d": disc.get("change_1d_pct")},
+                dedupe_s=120.0,
+            )
+
         # Auto-promote high-conviction hidden gems into the live autonomous trading pool
         if self.config.auto_promote_discoveries:
-            max_slots = max(0, min(6, int(self.config.max_dynamic_symbols)))
+            max_slots = max(0, min(MAX_DYNAMIC_POOL, int(self.config.max_dynamic_symbols)))
             for disc in snapshot.get("discoveries", []):
                 if len(self.market_feed.dynamic_specs) >= max_slots:
                     break
@@ -1793,8 +2041,8 @@ class TradingEngine:
         if sym in SYMBOL_MAP:
             return {"ok": True, "symbol": sym, "already_core": True}
 
-        if len(self.market_feed.dynamic_specs) >= 6 and sym not in self.market_feed.dynamic_specs:
-            raise ValueError("Maximum of 6 dynamic radar stocks reached; remove one first.")
+        if len(self.market_feed.dynamic_specs) >= MAX_DYNAMIC_POOL and sym not in self.market_feed.dynamic_specs:
+            raise ValueError(f"Maximum of {MAX_DYNAMIC_POOL} dynamic radar stocks reached; remove one first.")
 
         if not name:
             resolved = await self.radar.resolve_ticker(sym)
@@ -1802,6 +2050,14 @@ class TradingEngine:
                 name = resolved["company_name"]
 
         spec = await self.market_feed.register_dynamic_symbol(sym, name=name, sector=sector)
+        self._emit_thought(
+            stage="RADAR_PROMOTE",
+            symbol=sym,
+            headline=f"Promoted {sym} ({spec.name}) into live paper-trading pool",
+            detail=reason[:240],
+            sentiment="gold",
+            dedupe_s=30.0,
+        )
         try:
             self.experiment.append_event(
                 "RADAR_DISCOVERY_PROMOTED",

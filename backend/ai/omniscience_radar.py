@@ -401,6 +401,31 @@ class OmniscienceRadar:
             return dict(self.ticker_to_company[sym])
         return None
 
+    async def search_sec_universe(self, query: str, limit: int = 12) -> list[dict[str, str]]:
+        """Instant prefix & substring search across all ~10,338 official SEC US stocks."""
+        await self.ensure_sec_directory()
+        q = (query or "").strip()
+        if not q:
+            return []
+        q_upper = q.upper()
+        q_lower = q.lower()
+        exact: list[dict[str, str]] = []
+        prefix: list[dict[str, str]] = []
+        name_hits: list[dict[str, str]] = []
+
+        for tk, info in self.ticker_to_company.items():
+            if tk == q_upper:
+                exact.append(dict(info))
+            elif tk.startswith(q_upper):
+                prefix.append(dict(info))
+            elif q_lower in info["company_name"].lower():
+                name_hits.append(dict(info))
+
+        prefix.sort(key=lambda x: (len(x["symbol"]), x["symbol"]))
+        name_hits.sort(key=lambda x: (0 if x["company_name"].lower().startswith(q_lower) else 1, len(x["company_name"])))
+        combined = exact + prefix + name_hits
+        return combined[: max(1, min(30, int(limit)))]
+
     def extract_sec_entities(self, text: str) -> list[dict[str, str]]:
         """Extract ANY of the 10,338 SEC-listed companies from raw headline/summary text."""
         if not text or not self.ticker_to_company:

@@ -72,6 +72,10 @@ class MacroContext(BaseModel):
     crypto_breadth_pct: float = 50.0  # % of crypto universe above 1h EMA21
     median_1h_return_pct: float = 0.0
     avg_news_sentiment: float = 0.0
+    vix: float | None = None
+    us10y_yield: float | None = None
+    crude_oil: float | None = None
+    gold_price: float | None = None
     updated_at: float = 0.0
 
 
@@ -323,10 +327,30 @@ class BotConfig(BaseModel):
     trade_extended_hours: bool = True
     trade_equities_when_closed: bool = False
     auto_promote_discoveries: bool = True
-    max_dynamic_symbols: int = 4
+    max_dynamic_symbols: int = 8
     strategy_weights: dict[str, float] = Field(
         default_factory=lambda: dict(DEFAULT_STRATEGY_WEIGHTS)
     )
+
+
+class ThoughtEvent(BaseModel):
+    id: str
+    timestamp: float
+    stage: Literal[
+        "NEWS_SCAN",
+        "CAUSAL_LINK",
+        "RADAR_PROMOTE",
+        "SIGNAL_EVAL",
+        "EV_GATE",
+        "LLM_REVIEW",
+        "PAPER_EXEC",
+        "BAYESIAN_LEARN",
+    ]
+    symbol: str | None = None
+    headline: str
+    detail: str = ""
+    sentiment: Literal["pos", "neg", "gold", "neutral"] = "neutral"
+    metrics: dict[str, Any] = Field(default_factory=dict)
 
 
 class ManualOrderRequest(BaseModel):
