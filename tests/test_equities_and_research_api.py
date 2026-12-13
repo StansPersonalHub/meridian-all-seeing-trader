@@ -107,7 +107,7 @@ def test_models_equities_first_defaults() -> None:
     assert tick.market_state == "REGULAR"
 
     cfg = BotConfig()
-    assert cfg.trade_extended_hours is True
+    assert cfg.trade_extended_hours is False
     assert cfg.trade_equities_when_closed is False
 
     bt = BacktestRequest()

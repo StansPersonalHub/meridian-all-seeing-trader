@@ -110,6 +110,11 @@ class TradingEngine:
         self.latest_radar: dict[str, Any] = {}
         self.RADAR_INTERVAL_S = 180.0
 
+        from backend.execution.alpaca_paper import AlpacaPaperClient
+
+        self.alpaca_paper = AlpacaPaperClient()
+        self.market_feed.alpaca_client = self.alpaca_paper
+
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
         self.decision_log: deque[DecisionLogEntry] = deque(maxlen=120)
@@ -348,6 +353,18 @@ class TradingEngine:
         except Exception as exc:
             logger.warning("NewsSentimentEngine/Macro initial refresh encountered an issue: %s", exc)
 
+        if self.alpaca_paper.is_configured:
+            try:
+                acct_info = await asyncio.wait_for(self.alpaca_paper.verify_paper_account(), timeout=6.0)
+                if acct_info:
+                    logger.info(
+                        "Alpaca Paper API connected (PAPER ONLY · status=%s · equity=$%.2f)",
+                        acct_info.get("status"),
+                        acct_info.get("equity_usd", 0.0),
+                    )
+            except Exception as exc:
+                logger.warning("Alpaca Paper startup verification skipped: %s", exc)
+
         # Perform one immediate evaluation pass so state is populated right at boot
         try:
             await self._evaluate_cycle(refresh_remote=False)
@@ -362,10 +379,11 @@ class TradingEngine:
             asyncio.create_task(self._macro_and_htf_loop(), name="meridian_macro_htf_loop"),
             asyncio.create_task(self._omniscience_loop(), name="meridian_omniscience_loop"),
         ]
+        alpaca_note = " + Alpaca Paper NBBO mirror" if self.alpaca_paper.is_configured else ""
         self._emit_thought(
             stage="SIGNAL_EVAL",
             headline="Meridian All-Seeing Eye online (PAPER TRADING ONLY · €5,000 trial)",
-            detail="Live Coinbase WebSocket, Yahoo Finance equities, 9 news wires, 10,338 SEC directory, and Temporal Knowledge Graph active.",
+            detail=f"Why I am ready: Live Coinbase WebSocket, Yahoo Finance equities{alpaca_note}, 14 news wires, 10,338 SEC issuers, and Temporal Knowledge Graph are active.",
             sentiment="gold",
             dedupe_s=0.0,
         )
@@ -385,7 +403,7 @@ class TradingEngine:
             self._persist_ai_brain()
             self._persist_config()
 
-        for closer in (self.market_feed.close, self.news_engine.close, self.radar.close):
+        for closer in (self.market_feed.close, self.news_engine.close, self.radar.close, self.alpaca_paper.close):
             try:
                 await closer()
             except Exception as exc:
@@ -700,7 +718,7 @@ class TradingEngine:
                     if tick is None or tick.price <= 0.0:
                         continue
 
-                    # Respect equity market hours (supporting PRE/POST extended hours when enabled)
+                    # Respect equity market hours (regular NYSE/Nasdaq by default; PRE/POST only if explicitly enabled)
                     if not tick.market_open:
                         if spec.asset_class == "equity":
                             extended_ok = (
@@ -710,6 +728,48 @@ class TradingEngine:
                             if not (extended_ok or self.config.trade_equities_when_closed):
                                 continue
                         else:
+                            continue
+
+                    # Publication-grade equity liquidity & penny-stock quality filters
+                    if spec.asset_class == "equity":
+                        min_px = max(0.0, float(self.config.min_equity_price_usd))
+                        if tick.price < min_px:
+                            self._append_decision(
+                                DecisionLogEntry(
+                                    timestamp=now,
+                                    symbol=sym,
+                                    regime=sig.regime,
+                                    composite_score=sig.composite_score,
+                                    action=sig.action,
+                                    executed=False,
+                                    reason=f"Blocked penny stock (${tick.price:.2f} < ${min_px:.2f} minimum)",
+                                    ai_verdict="VETO_RISK",
+                                    expected_edge_bps=sig.expected_edge_bps,
+                                ),
+                                dedupe_seconds=60.0,
+                            )
+                            continue
+                        dollar_vol = (
+                            tick.dollar_volume_24h
+                            if tick.dollar_volume_24h > 0.0
+                            else (tick.price * tick.volume_24h)
+                        )
+                        min_dvol = max(0.0, float(self.config.min_equity_dollar_volume_usd))
+                        if tick.volume_24h > 0.0 and dollar_vol < min_dvol:
+                            self._append_decision(
+                                DecisionLogEntry(
+                                    timestamp=now,
+                                    symbol=sym,
+                                    regime=sig.regime,
+                                    composite_score=sig.composite_score,
+                                    action=sig.action,
+                                    executed=False,
+                                    reason=f"Blocked illiquid equity (${dollar_vol / 1e6:.2f}M/day < ${min_dvol / 1e6:.1f}M/day min)",
+                                    ai_verdict="VETO_RISK",
+                                    expected_edge_bps=sig.expected_edge_bps,
+                                ),
+                                dedupe_seconds=60.0,
+                            )
                             continue
 
                     side: PositionSide | None = None
@@ -738,6 +798,29 @@ class TradingEngine:
                                 dedupe_seconds=30.0,
                             )
                             continue
+                        if spec.asset_class == "equity" and not self.config.allow_short_small_caps:
+                            dollar_vol = (
+                                tick.dollar_volume_24h
+                                if tick.dollar_volume_24h > 0.0
+                                else (tick.price * tick.volume_24h)
+                            )
+                            is_liquid_large_cap = (sym in SYMBOL_MAP) or (dollar_vol >= 50_000_000.0)
+                            if not is_liquid_large_cap:
+                                self._append_decision(
+                                    DecisionLogEntry(
+                                        timestamp=now,
+                                        symbol=sym,
+                                        regime=sig.regime,
+                                        composite_score=sig.composite_score,
+                                        action=sig.action,
+                                        executed=False,
+                                        reason=f"Small-cap short blocked for realism ({sym} <$50M/day liquidity)",
+                                        ai_verdict="VETO_RISK",
+                                        expected_edge_bps=sig.expected_edge_bps,
+                                    ),
+                                    dedupe_seconds=60.0,
+                                )
+                                continue
                         side = "SHORT"
 
                     if side is None:
@@ -1015,12 +1098,33 @@ class TradingEngine:
             stage="PAPER_EXEC",
             symbol=sym,
             headline=f"PAPER ONLY · OPEN {side} {sym} {qty} @ {trade.fill_price:.{spec.price_decimals}f}",
-            detail=f"SL {sig.stop_loss:.{spec.price_decimals}f} / TP {sig.take_profit:.{spec.price_decimals}f} · {trade.slippage_bps:.2f} bps slip · {sig.ai_thesis}",
+            detail=f"Why I acted: {sig.ai_thesis or sig.rationale} (SL {sig.stop_loss:.{spec.price_decimals}f} / TP {sig.take_profit:.{spec.price_decimals}f} · {trade.slippage_bps:.2f} bps slip)",
             sentiment="pos" if side == "LONG" else "neg",
             metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1)},
             dedupe_s=0.0,
         )
+        if spec.asset_class == "equity" and self.alpaca_paper.is_configured:
+            self._schedule_alpaca_paper_mirror(sym, side, qty, trade.id)
         return trade
+
+    def _schedule_alpaca_paper_mirror(self, symbol: str, side: str, qty: float, trade_id: str) -> None:
+        """Fire-and-forget paper order mirror to Alpaca Paper API + SHA-256 audit chain."""
+        async def _mirror() -> None:
+            res = await self.alpaca_paper.submit_paper_order(symbol=symbol, side=side, qty=qty)
+            if res:
+                try:
+                    self.experiment.append_event(
+                        "ALPACA_PAPER_MIRROR",
+                        {"trade_id": trade_id, **res},
+                    )
+                except Exception as exc:
+                    logger.warning("Failed logging ALPACA_PAPER_MIRROR audit event: %s", exc)
+
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(_mirror())
+        except RuntimeError:
+            pass
 
     def _current_risk_state_unlocked(self) -> RiskState:
         return self.risk_manager.evaluate_risk_state(
@@ -1178,6 +1282,7 @@ class TradingEngine:
             "macro": macro.model_dump(),
             "ai_brain": ai_status.model_dump(),
             "experiment": exp_status.model_dump(),
+            "alpaca_paper": self.alpaca_paper.get_status(),
             "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
             "graph_topology": self.memory_graph.get_graph_topology(limit_nodes=72),
@@ -2040,6 +2145,8 @@ class TradingEngine:
                 sym = disc["symbol"]
                 if (
                     disc.get("is_hidden_gem")
+                    and disc.get("is_liquid", True)
+                    and float(disc.get("price", 0.0)) >= float(self.config.min_equity_price_usd)
                     and float(disc.get("conviction_score", 0.0)) >= 66.0
                     and sym not in SYMBOL_MAP
                     and sym not in self.market_feed.dynamic_specs

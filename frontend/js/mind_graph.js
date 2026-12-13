@@ -24,6 +24,7 @@ export class OculusGraphCanvas {
 
     this.flowNodes = [];
     this.flowEdges = [];
+    this.flowTriples = [];
     this.flowById = new Map();
 
     this.orbNodes = [];
@@ -141,26 +142,40 @@ export class OculusGraphCanvas {
   }
 
   _getChainFor(nodeId) {
+    if (this.mode === 'flow' && this.flowTriples.length) {
+      // Strict factual provenance: ONLY highlight exact (News -> Mechanism -> Stock) triples containing nodeId
+      const matching = this.flowTriples.filter(
+        (t) => t.newsId === nodeId || t.themeId === nodeId || t.stockId === nodeId
+      );
+      const ids = new Set([nodeId]);
+      const activeEdgeKeys = new Set();
+      for (const t of matching) {
+        ids.add(t.newsId);
+        ids.add(t.themeId);
+        ids.add(t.stockId);
+        activeEdgeKeys.add(`${t.newsId}->${t.themeId}`);
+        activeEdgeKeys.add(`${t.themeId}->${t.stockId}`);
+      }
+      const edges = this.flowEdges.filter((e) => activeEdgeKeys.has(`${e.src}->${e.dst}`));
+      const neighbors = [...ids]
+        .filter((id) => id !== nodeId)
+        .map((id) => this.flowById.get(id))
+        .filter(Boolean);
+      return { neighbors, edges, chainIds: ids, activeEdgeKeys };
+    }
+
     const edgesList = this.mode === 'flow' ? this.flowEdges : this.orbEdges;
     const map = this.mode === 'flow' ? this.flowById : this.orbById;
     const connected = edgesList.filter((e) => e.src === nodeId || e.dst === nodeId);
     const ids = new Set([nodeId]);
+    const activeEdgeKeys = new Set();
     for (const e of connected) {
       ids.add(e.src);
       ids.add(e.dst);
-    }
-    // Also follow 2nd hop in flow mode so hovering a News card highlights Theme -> Stock and vice versa!
-    if (this.mode === 'flow') {
-      const secondHop = edgesList.filter((e) => ids.has(e.src) || ids.has(e.dst));
-      for (const e of secondHop) {
-        ids.add(e.src);
-        ids.add(e.dst);
-      }
-      const neighbors = [...ids].filter((id) => id !== nodeId).map((id) => map.get(id)).filter(Boolean);
-      return { neighbors, edges: secondHop, chainIds: ids };
+      activeEdgeKeys.add(`${e.src}->${e.dst}`);
     }
     const neighbors = [...ids].filter((id) => id !== nodeId).map((id) => map.get(id)).filter(Boolean);
-    return { neighbors, edges: connected, chainIds: ids };
+    return { neighbors, edges: connected, chainIds: ids, activeEdgeKeys };
   }
 
   _hitTest(x, y) {
@@ -192,24 +207,24 @@ export class OculusGraphCanvas {
   _computeFlowLayout() {
     const W = this.width || 720;
     const H = this.height || 520;
-    const padX = 16;
-    const topY = 48;
-    const botPad = 34;
+    const padX = 14;
+    const topY = 46;
+    const botPad = 32;
     const usableH = Math.max(240, H - topY - botPad);
 
     // 3 balanced columns with generous curved-edge gutters between them
-    const col1W = Math.floor(W * 0.30);
+    const col1W = Math.floor(W * 0.31);
     const col2W = Math.floor(W * 0.25);
     const col3W = Math.floor(W * 0.27);
-    const gap = Math.max(22, Math.floor((W - padX * 2 - col1W - col2W - col3W) / 2));
+    const gap = Math.max(20, Math.floor((W - padX * 2 - col1W - col2W - col3W) / 2));
 
     const col1X = padX;
     const col2X = col1X + col1W + gap;
     const col3X = col2X + col2W + gap;
 
-    // Build causal triples strictly from live Radar discoveries + Knowledge Graph fallback
+    // Build STRICTLY COMPLETE & PROVEN causal triples (zero dangling stocks or orphan themes!)
     const discoveries = (this.radar && Array.isArray(this.radar.discoveries))
-      ? this.radar.discoveries.slice(0, 8)
+      ? this.radar.discoveries
       : [];
 
     const newsList = [];
@@ -219,19 +234,37 @@ export class OculusGraphCanvas {
     const stockList = [];
     const stockMap = new Map();
     const edges = [];
+    const triples = [];
 
     for (const d of discoveries) {
+      if (stockList.length >= 7) break;
       const sym = d.symbol;
-      const themeName = d.theme || 'Market Catalyst';
-      const headline = (d.trigger_headlines && d.trigger_headlines[0]) || `${sym} flagged by ${themeName}`;
+      const isDirect = d.discovery_type === 'DIRECT_NEWS';
+      const rawTheme = d.theme || 'Market Catalyst';
+      // Guarantee direct news mentions NEVER collide into a generic bucket across unrelated stocks
+      const themeName = isDirect && !rawTheme.includes(sym) ? `${rawTheme} · ${sym}` : rawTheme;
+      const art = (Array.isArray(d.trigger_articles) && d.trigger_articles[0]) || null;
+      const headline = (art && art.title) || (d.trigger_headlines && d.trigger_headlines[0]) || `${sym} flagged by ${themeName}`;
+      const artSource = (art && art.source) || 'Live Wire';
+      const artSent = art && Number.isFinite(Number(art.sentiment)) ? Number(art.sentiment) : null;
 
-      const newsKey = `flow_news:${headline.slice(0, 64)}`;
-      if (!newsMap.has(newsKey) && newsList.length < 7) {
+      const newsKey = `flow_news:${headline.toLowerCase().slice(0, 72)}`;
+      const themeKey = `flow_theme:${themeName}`;
+      const stockKey = `flow_sym:${sym}`;
+
+      // Pre-check column capacities so we never render an orphan stock without its news + theme
+      if (!newsMap.has(newsKey) && newsList.length >= 7) continue;
+      if (!themeMap.has(themeKey) && themeList.length >= 7) continue;
+      if (stockMap.has(stockKey)) continue;
+
+      if (!newsMap.has(newsKey)) {
         const item = {
           id: newsKey,
           type: 'NewsEvent',
           label: headline,
           shortLabel: headline,
+          source: artSource,
+          sentiment: artSent,
           direction: d.direction,
           why: d.causal_chain || '',
           col: 0,
@@ -240,17 +273,22 @@ export class OculusGraphCanvas {
         newsList.push(item);
       }
 
-      const themeKey = `flow_theme:${themeName}`;
-      if (!themeMap.has(themeKey) && themeList.length < 6) {
+      if (!themeMap.has(themeKey)) {
         const cleanTheme = themeName
-          .replace(/^Breaking News\s*\(/i, 'News: ')
+          .replace(/^Breaking News\s*\(/i, 'Direct news: ')
           .replace(/\)$/, '')
           .trim();
+        const orderLabel = d.discovery_type === 'LLM_CONNECTION'
+          ? 'LLM 2nd-order link'
+          : isDirect
+            ? '1st-order SEC match'
+            : '2nd-order supply chain';
         const item = {
           id: themeKey,
           type: 'Theme',
           label: themeName,
           shortLabel: cleanTheme,
+          subLabel: orderLabel,
           direction: d.direction,
           why: d.causal_chain || '',
           col: 1,
@@ -259,64 +297,79 @@ export class OculusGraphCanvas {
         themeList.push(item);
       }
 
-      const stockKey = `flow_sym:${sym}`;
-      if (!stockMap.has(stockKey) && stockList.length < 8) {
-        const item = {
-          id: stockKey,
-          type: 'Symbol',
-          label: sym,
-          company: d.company_name || sym,
-          direction: d.direction || 'LONG',
-          conviction: Number(d.conviction_score || 0),
-          price: Number(d.price || 0),
-          chg1d: Number(d.change_1d_pct || 0),
-          isGem: Boolean(d.is_hidden_gem),
-          isPromoted: Boolean(d.promoted_to_live || this.dynamicSet.has(sym)),
-          why: d.causal_chain || '',
-          theme: themeName,
-          col: 2,
-        };
-        stockMap.set(stockKey, item);
-        stockList.push(item);
-      }
+      const liveSig = this.signals[sym];
+      const stockItem = {
+        id: stockKey,
+        type: 'Symbol',
+        label: sym,
+        companyName: d.company_name || sym,
+        company: d.company_name || sym,
+        direction: d.direction || 'LONG',
+        conviction: Number(d.conviction_score || 0),
+        price: Number(d.price || 0),
+        chg1d: Number(d.change_1d_pct || 0),
+        isGem: Boolean(d.is_hidden_gem),
+        isPromoted: Boolean(d.promoted_to_live || this.dynamicSet.has(sym)),
+        liveScore: liveSig ? Number(liveSig.composite_score || 0) : null,
+        why: d.causal_chain || '',
+        theme: themeName,
+        col: 2,
+      };
+      stockMap.set(stockKey, stockItem);
+      stockList.push(stockItem);
 
-      if (newsMap.has(newsKey) && themeMap.has(themeKey)) {
-        edges.push({
-          src: newsKey,
-          dst: themeKey,
-          rel: 'NEWS_TO_THEME',
-          direction: d.direction || 'LONG',
-        });
-      }
-      if (themeMap.has(themeKey) && stockMap.has(stockKey)) {
-        edges.push({
-          src: themeKey,
-          dst: stockKey,
-          rel: 'CAUSAL_RIPPLE',
-          direction: d.direction || 'LONG',
-        });
-      }
+      triples.push({ newsId: newsKey, themeId: themeKey, stockId: stockKey });
+      edges.push({
+        src: newsKey,
+        dst: themeKey,
+        rel: 'NEWS_TO_THEME',
+        direction: d.direction || 'LONG',
+      });
+      edges.push({
+        src: themeKey,
+        dst: stockKey,
+        rel: 'CAUSAL_RIPPLE',
+        direction: d.direction || 'LONG',
+      });
     }
 
-    // Fallback to raw SQLite graph nodes if radar hasn't populated yet
+    // Strict SQLite fallback only if radar has not produced discoveries yet (uses ONLY real stored edges!)
     if (!stockList.length && (this.topology.nodes || []).length) {
       const syms = this.topology.nodes.filter((n) => n.type === 'Symbol').slice(0, 7);
-      const thms = this.topology.nodes.filter((n) => n.type === 'Theme' || n.type === 'Catalyst').slice(0, 5);
+      const thms = this.topology.nodes.filter((n) => n.type === 'Theme' || n.type === 'Catalyst').slice(0, 6);
       const nws = this.topology.nodes.filter((n) => n.type === 'NewsEvent').slice(0, 6);
       nws.forEach((n) => {
-        const o = { id: n.id, type: 'NewsEvent', label: n.label, shortLabel: n.label, direction: 'LONG', why: '', col: 0 };
-        newsList.push(o);
+        newsList.push({
+          id: n.id,
+          type: 'NewsEvent',
+          label: n.label,
+          shortLabel: n.label,
+          source: n.props?.source || 'SQLite Graph',
+          sentiment: n.props?.sentiment ?? null,
+          direction: (n.props?.sentiment ?? 0) < -0.1 ? 'SHORT' : 'LONG',
+          why: 'Stored live news event in Temporal Knowledge Graph',
+          col: 0,
+        });
       });
       thms.forEach((n) => {
-        const o = { id: n.id, type: 'Theme', label: n.label, shortLabel: n.label, direction: 'LONG', why: '', col: 1 };
-        themeList.push(o);
+        themeList.push({
+          id: n.id,
+          type: 'Theme',
+          label: n.label,
+          shortLabel: n.label,
+          subLabel: 'Stored graph mechanism',
+          direction: 'LONG',
+          why: 'Persistent causal theme in SQLite Graph-RAG',
+          col: 1,
+        });
       });
       syms.forEach((n) => {
         const sig = this.signals[n.label];
-        const o = {
+        stockList.push({
           id: n.id,
           type: 'Symbol',
           label: n.label,
+          companyName: n.props?.company_name || n.label,
           company: n.props?.company_name || n.label,
           direction: sig && sig.composite_score < 0 ? 'SHORT' : 'LONG',
           conviction: sig ? Math.min(99, Math.round(Math.abs(sig.composite_score) * 2)) : 50,
@@ -324,17 +377,17 @@ export class OculusGraphCanvas {
           chg1d: 0,
           isGem: this.dynamicSet.has(n.label),
           isPromoted: this.dynamicSet.has(n.label),
+          liveScore: sig ? Number(sig.composite_score || 0) : null,
           why: sig?.rationale || 'Tracked in live Temporal Knowledge Graph',
           col: 2,
-        };
-        stockList.push(o);
+        });
       });
       for (const e of this.topology.edges || []) {
-        edges.push({ src: e.src, dst: e.dst, rel: e.rel, direction: 'LONG' });
+        edges.push({ src: e.src, dst: e.dst, rel: e.rel, direction: e.props?.direction || 'LONG' });
       }
     }
 
-    // Deduplicate edges
+    // Deduplicate edges cleanly
     const seenEdge = new Set();
     const uniqueEdges = [];
     for (const e of edges) {
@@ -345,11 +398,13 @@ export class OculusGraphCanvas {
       }
     }
 
-    const placeColumn = (items, colX, colW, cardH) => {
+    const placeColumn = (items, colX, colW, maxCardH) => {
       const n = items.length;
       if (!n) return;
+      const minGap = 6;
+      const cardH = Math.min(maxCardH, Math.floor((usableH - Math.max(0, n - 1) * minGap) / n));
       const totalCardsH = n * cardH;
-      const vGap = n > 1 ? Math.min(14, Math.max(6, (usableH - totalCardsH) / (n - 1))) : 0;
+      const vGap = n > 1 ? Math.min(12, Math.max(minGap, (usableH - totalCardsH) / (n - 1))) : 0;
       const blockH = totalCardsH + Math.max(0, n - 1) * vGap;
       const startY = topY + Math.max(0, (usableH - blockH) * 0.5);
       for (let i = 0; i < n; i++) {
@@ -360,9 +415,9 @@ export class OculusGraphCanvas {
       }
     };
 
-    placeColumn(newsList, col1X, col1W, 52);
-    placeColumn(themeList, col2X, col2W, 44);
-    placeColumn(stockList, col3X, col3W, 48);
+    placeColumn(newsList, col1X, col1W, 56);
+    placeColumn(themeList, col2X, col2W, 48);
+    placeColumn(stockList, col3X, col3W, 50);
 
     const allNodes = [...newsList, ...themeList, ...stockList];
     const byId = new Map(allNodes.map((n) => [n.id, n]));
@@ -370,9 +425,12 @@ export class OculusGraphCanvas {
     this.flowNodes = allNodes;
     this.flowById = byId;
     this.flowEdges = uniqueEdges.filter((e) => byId.has(e.src) && byId.has(e.dst));
+    this.flowTriples = triples.filter(
+      (t) => byId.has(t.newsId) && byId.has(t.themeId) && byId.has(t.stockId)
+    );
     this._flowCols = [
       { x: col1X, w: col1W, title: '1. Live news & catalysts' },
-      { x: col2X, w: col2W, title: '2. AI causal connection' },
+      { x: col2X, w: col2W, title: '2. Verified causal link' },
       { x: col3X, w: col3W, title: '3. Impacted stocks & bias' },
     ];
   }
@@ -524,9 +582,11 @@ export class OculusGraphCanvas {
     }
 
     const focusId = this.hoveredId || this.selectedId;
-    const focusChain = focusId ? this._getChainFor(focusId).chainIds : null;
+    const focusInfo = focusId ? this._getChainFor(focusId) : null;
+    const focusChain = focusInfo ? focusInfo.chainIds : null;
+    const focusEdges = focusInfo ? focusInfo.activeEdgeKeys : null;
 
-    // 2. Draw Left -> Right smooth S-curve Bézier causal connectors + directional pulses
+    // 2. Draw Left -> Right smooth S-curve Bézier causal connectors (only true provenance links!)
     for (let idx = 0; idx < this.flowEdges.length; idx++) {
       const e = this.flowEdges[idx];
       const a = this.flowById.get(e.src);
@@ -539,17 +599,18 @@ export class OculusGraphCanvas {
       const y2 = b.y + b.h * 0.5;
       const cpx = (x1 + x2) * 0.5;
 
-      const isFocused = !focusChain || (focusChain.has(e.src) && focusChain.has(e.dst));
+      const edgeKey = `${e.src}->${e.dst}`;
+      const isFocused = !focusEdges || focusEdges.has(edgeKey);
       const isShort = e.direction === 'SHORT';
       const isRipple = e.rel === 'CAUSAL_RIPPLE';
 
       let stroke = 'rgba(255, 255, 255, 0.12)';
       if (isRipple) {
         stroke = isShort
-          ? isFocused ? 'rgba(224, 82, 82, 0.55)' : 'rgba(224, 82, 82, 0.09)'
-          : isFocused ? 'rgba(46, 184, 114, 0.55)' : 'rgba(46, 184, 114, 0.09)';
+          ? isFocused ? 'rgba(224, 82, 82, 0.58)' : 'rgba(224, 82, 82, 0.08)'
+          : isFocused ? 'rgba(46, 184, 114, 0.58)' : 'rgba(46, 184, 114, 0.08)';
       } else {
-        stroke = isFocused ? 'rgba(212, 168, 83, 0.45)' : 'rgba(212, 168, 83, 0.08)';
+        stroke = isFocused ? 'rgba(212, 168, 83, 0.48)' : 'rgba(212, 168, 83, 0.07)';
       }
 
       ctx.beginPath();
@@ -559,8 +620,8 @@ export class OculusGraphCanvas {
       ctx.lineWidth = isFocused ? 1.6 : 1;
       ctx.stroke();
 
-      // Subtle directional light bead flowing strictly LEFT -> RIGHT
-      if (isFocused) {
+      // Subtle directional light bead ONLY on hovered/selected chain (clean analytical clarity when idle!)
+      if (focusEdges && isFocused) {
         const p = (this._t * 0.45 + idx * 0.19) % 1;
         const u = 1 - p;
         const px = u * u * u * x1 + 3 * u * u * p * cpx + 3 * u * p * p * cpx + p * p * p * x2;
@@ -572,17 +633,17 @@ export class OculusGraphCanvas {
       }
     }
 
-    // 3. Draw crisp readable pill cards in all 3 columns
+    // 3. Draw crisp readable cards in all 3 columns
     for (const n of this.flowNodes) {
       const isFocused = !focusChain || focusChain.has(n.id);
       const isDirect = n.id === this.hoveredId || n.id === this.selectedId;
 
       ctx.save();
-      ctx.globalAlpha = isFocused ? 1.0 : 0.22;
+      ctx.globalAlpha = isFocused ? 1.0 : 0.2;
 
       this._roundRect(ctx, n.x, n.y, n.w, n.h, 8);
       if (n.col === 1) {
-        // Column 2: Gold Causal Connection Bridge
+        // Column 2: Verified Causal Mechanism Bridge (Title + 1st/2nd-order sub-label)
         ctx.fillStyle = isDirect ? '#221E15' : '#171512';
         ctx.fill();
         ctx.strokeStyle = isDirect ? '#E5BF6E' : 'rgba(212, 168, 83, 0.36)';
@@ -590,26 +651,54 @@ export class OculusGraphCanvas {
         ctx.stroke();
 
         ctx.fillStyle = '#E5BF6E';
-        ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+        ctx.font = '600 10.5px "IBM Plex Sans", sans-serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(this._truncateText(ctx, n.shortLabel, n.w - 20), n.x + 10, n.y + n.h * 0.5);
+        ctx.fillText(this._truncateText(ctx, n.shortLabel, n.w - 18), n.x + 9, n.y + n.h * 0.36);
+
+        ctx.fillStyle = '#8C94A3';
+        ctx.font = '400 9.5px "IBM Plex Mono", monospace';
+        ctx.fillText(this._truncateText(ctx, n.subLabel || 'Verified link', n.w - 18), n.x + 9, n.y + n.h * 0.72);
       } else if (n.col === 0) {
-        // Column 1: Live News Headline Card (2 wrapped lines)
+        // Column 1: Verified Live News Card (Publisher + NLP sentiment + Headline)
         ctx.fillStyle = isDirect ? '#1A1F29' : '#12151B';
         ctx.fill();
         ctx.strokeStyle = isDirect ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.08)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        // Subtle left sentiment bar
-        ctx.fillStyle = n.direction === 'SHORT' ? '#E05252' : '#2EB872';
-        ctx.fillRect(n.x, n.y + 8, 2.5, n.h - 16);
+        const sentVal = n.sentiment;
+        const barColor =
+          sentVal !== null && sentVal !== undefined
+            ? sentVal < -0.1
+              ? '#E05252'
+              : sentVal > 0.1
+                ? '#2EB872'
+                : '#D4A853'
+            : n.direction === 'SHORT'
+              ? '#E05252'
+              : '#2EB872';
+        ctx.fillStyle = barColor;
+        ctx.fillRect(n.x, n.y + 7, 2.5, n.h - 14);
 
+        // Top meta row: Publisher + exact NLP sentiment
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#7C8594';
+        ctx.font = '500 9.5px "IBM Plex Mono", monospace';
+        const srcText = this._truncateText(ctx, n.source || 'Live Wire', n.w - 76);
+        ctx.fillText(srcText, n.x + 9, n.y + 13);
+
+        if (sentVal !== null && sentVal !== undefined && Number.isFinite(Number(sentVal))) {
+          ctx.textAlign = 'right';
+          ctx.fillStyle = sentVal < -0.1 ? '#E05252' : sentVal > 0.1 ? '#2EB872' : '#9CA3AF';
+          ctx.fillText(`NLP ${sentVal >= 0 ? '+' : ''}${Number(sentVal).toFixed(2)}`, n.x + n.w - 9, n.y + 13);
+        }
+
+        // Bottom 2-line headline
         ctx.fillStyle = '#DCE1E8';
         ctx.font = '400 10.5px "IBM Plex Sans", sans-serif';
         ctx.textAlign = 'left';
-        ctx.textBaseline = 'middle';
         const maxW = n.w - 18;
         const words = String(n.label || '').split(' ');
         let line1 = '';
@@ -622,12 +711,12 @@ export class OculusGraphCanvas {
             line2 = line2 ? `${line2} ${word}` : word;
           }
         }
-        if (line2) {
-          ctx.fillText(line1, n.x + 10, n.y + n.h * 0.34);
+        if (line2 && n.h >= 50) {
+          ctx.fillText(line1, n.x + 9, n.y + 29);
           ctx.fillStyle = '#9CA3AF';
-          ctx.fillText(this._truncateText(ctx, line2, maxW), n.x + 10, n.y + n.h * 0.68);
+          ctx.fillText(this._truncateText(ctx, line2, maxW), n.x + 9, n.y + 43);
         } else {
-          ctx.fillText(this._truncateText(ctx, line1, maxW), n.x + 10, n.y + n.h * 0.5);
+          ctx.fillText(this._truncateText(ctx, n.label || '', maxW), n.x + 9, n.y + n.h * 0.65);
         }
       } else {
         // Column 3: Impacted Stock & Action Card

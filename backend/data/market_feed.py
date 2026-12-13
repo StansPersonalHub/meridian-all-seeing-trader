@@ -126,18 +126,60 @@ def _synthesize_equity_book(
     volume_24h: float,
     change_24h_pct: float,
     timestamp: float,
+    market_state: str = "REGULAR",
+    nbbo_bid: float | None = None,
+    nbbo_ask: float | None = None,
+    venue: str = "Yahoo/SyntheticL2",
 ) -> OrderBook:
-    """Synthesize a tight (~2 bps spread) realistic L2 orderbook for US equities."""
+    """Build a realistic US-equity L2 orderbook.
+
+    Uses true NBBO bid/ask when provided (e.g. Alpaca IEX/SIP quotes), otherwise
+    tiers spread & depth conservatively by actual daily dollar volume and session:
+      - Mega-cap (>=$500M/day):  ~2 bps spread
+      - Large/Mid ($25M-$500M):  ~5 bps spread
+      - Small-cap ($5M-$25M):   ~14 bps spread
+      - Illiquid (<$5M/day):    ~30 bps spread
+      - Extended hours (PRE/POST): 2.5x wider spread, 0.35x depth
+    """
     if price <= 0:
-        return OrderBook(symbol=spec.symbol, venue="Yahoo/SyntheticL2", timestamp=timestamp)
+        return OrderBook(symbol=spec.symbol, venue=venue, timestamp=timestamp)
 
-    # Tight ~2 bps full spread -> 1 bp half-spread around quote
-    half_spread = max(price * 0.0001, 10 ** (-spec.price_decimals))
-    step = max(price * 0.00012, 10 ** (-spec.price_decimals))
+    dollar_vol = price * max(0.0, volume_24h)
+    is_extended = market_state in ("PRE", "POST")
 
-    # Base top-of-book share depth scales softly with daily volume
-    base_shares = max(50.0, min(2500.0, (volume_24h / 50000.0) if volume_24h > 0 else 250.0))
-    # Subtle realistic directional tilt bounded in [-0.15, +0.15]
+    if nbbo_bid is not None and nbbo_ask is not None and nbbo_bid > 0 and nbbo_ask >= nbbo_bid:
+        best_bid_base = nbbo_bid
+        best_ask_base = nbbo_ask
+        half_spread = max((best_ask_base - best_bid_base) / 2.0, 10 ** (-spec.price_decimals))
+    else:
+        if dollar_vol >= 500_000_000.0:
+            half_bps = 1.0
+        elif dollar_vol >= 25_000_000.0:
+            half_bps = 2.5
+        elif dollar_vol >= 5_000_000.0:
+            half_bps = 7.0
+        else:
+            half_bps = 15.0
+        if is_extended:
+            half_bps *= 2.5
+        half_spread = max(price * (half_bps / 10000.0), 10 ** (-spec.price_decimals))
+        best_bid_base = max(0.01, price - half_spread)
+        best_ask_base = price + half_spread
+
+    step = max(half_spread * 0.85, 10 ** (-spec.price_decimals))
+
+    # Top-of-book depth scales realistically with daily liquidity (thinner for small-caps & extended hours)
+    if dollar_vol >= 500_000_000.0:
+        base_shares = max(150.0, min(2500.0, volume_24h / 55000.0))
+    elif dollar_vol >= 25_000_000.0:
+        base_shares = max(60.0, min(900.0, volume_24h / 45000.0))
+    elif dollar_vol >= 5_000_000.0:
+        base_shares = max(25.0, min(300.0, volume_24h / 35000.0))
+    else:
+        base_shares = max(10.0, min(80.0, (volume_24h / 25000.0) if volume_24h > 0 else 25.0))
+    if is_extended:
+        base_shares *= 0.35
+
     tilt = max(-0.15, min(0.15, change_24h_pct * 0.025))
     bid_scale = 1.0 + tilt
     ask_scale = 1.0 - tilt
@@ -145,8 +187,8 @@ def _synthesize_equity_book(
     bids: list[OrderBookLevel] = []
     asks: list[OrderBookLevel] = []
     for i in range(15):
-        bid_px = round(max(0.01, price - half_spread - i * step), spec.price_decimals)
-        ask_px = round(price + half_spread + i * step, spec.price_decimals)
+        bid_px = round(max(0.01, best_bid_base - i * step), spec.price_decimals)
+        ask_px = round(best_ask_base + i * step, spec.price_decimals)
         depth_mult = 1.0 + 0.22 * i
         bid_sz = round(base_shares * depth_mult * bid_scale, spec.qty_decimals)
         ask_sz = round(base_shares * depth_mult * ask_scale, spec.qty_decimals)
@@ -156,7 +198,7 @@ def _synthesize_equity_book(
     best_bid, best_ask, mid_price, spread_bps, imbalance = _compute_book_metrics(bids, asks)
     return OrderBook(
         symbol=spec.symbol,
-        venue="Yahoo/SyntheticL2",
+        venue=venue,
         timestamp=timestamp,
         bids=bids,
         asks=asks,
@@ -184,6 +226,7 @@ class MarketFeed:
         self.candles: dict[tuple[str, Timeframe], list[Candle]] = {}
         self.macro_context: MacroContext = MacroContext()
         self.dynamic_specs: dict[str, SymbolSpec] = {}
+        self.alpaca_client: Any = None
 
     def all_specs(self) -> list[SymbolSpec]:
         """Return core UNIVERSE specs plus any dynamically promoted radar stocks."""
@@ -675,12 +718,14 @@ class MarketFeed:
                 logger.warning("Failed Kraken fallback tick parse for %s: %s", spec.symbol, exc)
 
     async def _refresh_equity_symbol(self, spec: SymbolSpec) -> None:
-        """Fetch live equity quote from Yahoo Finance v8 chart API and synthesize tight L2 book."""
+        """Fetch live equity quote from Yahoo Finance (with true PRE/POST prices) and optional Alpaca NBBO."""
         if not spec.yahoo_symbol:
             return
 
         url = f"{YAHOO_CHART_URL}/{spec.yahoo_symbol}"
-        data, latency_ms = await self._request_json(url, params={"interval": "1m", "range": "1d"})
+        data, latency_ms = await self._request_json(
+            url, params={"interval": "1m", "range": "1d", "includePrePost": "true"}
+        )
         if not isinstance(data, dict):
             return
 
@@ -691,19 +736,14 @@ class MarketFeed:
             result = results[0]
             meta = result.get("meta") or {}
 
-            price = float(meta.get("regularMarketPrice") or 0.0)
-            if price <= 0:
+            reg_price = float(meta.get("regularMarketPrice") or 0.0)
+            if reg_price <= 0:
                 return
 
-            prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or price)
-            if meta.get("regularMarketChangePercent") is not None:
-                change_24h_pct = float(meta["regularMarketChangePercent"])
-            else:
-                change_24h_pct = ((price - prev_close) / prev_close) * 100.0 if prev_close > 0 else 0.0
-
+            prev_close = float(meta.get("previousClose") or meta.get("chartPreviousClose") or reg_price)
             volume_24h = float(meta.get("regularMarketVolume") or 0.0)
-            high_24h = float(meta.get("regularMarketDayHigh") or price)
-            low_24h = float(meta.get("regularMarketDayLow") or price)
+            high_24h = float(meta.get("regularMarketDayHigh") or reg_price)
+            low_24h = float(meta.get("regularMarketDayLow") or reg_price)
 
             now = time.time()
             raw_state = meta.get("marketState")
@@ -744,12 +784,76 @@ class MarketFeed:
                     market_state = "CLOSED"
             market_open = market_state == "REGULAR"
 
+            # Extract latest intraday bar close/timestamp as fallback for true PRE/POST pricing
+            timestamps = result.get("timestamp") or []
+            quotes_arr = ((result.get("indicators") or {}).get("quote") or [{}])[0]
+            closes_arr = quotes_arr.get("close") or []
+            latest_bar_close: float | None = None
+            latest_bar_ts: float | None = None
+            for ts_v, c_v in zip(reversed(timestamps), reversed(closes_arr)):
+                if c_v is not None and float(c_v) > 0:
+                    latest_bar_close = float(c_v)
+                    latest_bar_ts = float(ts_v) if ts_v is not None else None
+                    break
+
+            # Select the true live price for the active trading session (never fill PRE/POST at stale regular close!)
+            price = reg_price
+            quote_ts: float | None = (
+                float(meta["regularMarketTime"]) if meta.get("regularMarketTime") is not None else latest_bar_ts
+            )
+            if market_state == "PRE":
+                pre_px = meta.get("preMarketPrice")
+                if pre_px is not None and float(pre_px) > 0:
+                    price = float(pre_px)
+                    if meta.get("preMarketTime") is not None:
+                        quote_ts = float(meta["preMarketTime"])
+                elif latest_bar_close is not None:
+                    price = latest_bar_close
+                    quote_ts = latest_bar_ts
+            elif market_state == "POST":
+                post_px = meta.get("postMarketPrice")
+                if post_px is not None and float(post_px) > 0:
+                    price = float(post_px)
+                    if meta.get("postMarketTime") is not None:
+                        quote_ts = float(meta["postMarketTime"])
+                elif latest_bar_close is not None:
+                    price = latest_bar_close
+                    quote_ts = latest_bar_ts
+
+            if prev_close > 0:
+                change_24h_pct = ((price - prev_close) / prev_close) * 100.0
+            elif meta.get("regularMarketChangePercent") is not None:
+                change_24h_pct = float(meta["regularMarketChangePercent"])
+            else:
+                change_24h_pct = 0.0
+
+            # Optional real US-equity NBBO bid/ask from Alpaca Paper Market Data API when configured
+            nbbo_bid: float | None = None
+            nbbo_ask: float | None = None
+            venue_label = "Yahoo Finance"
+            book_venue = "Yahoo/SyntheticL2"
+            if self.alpaca_client is not None and getattr(self.alpaca_client, "is_configured", False):
+                nbbo = await self.alpaca_client.fetch_latest_nbbo(spec.symbol)
+                if nbbo and nbbo.get("bid", 0.0) > 0 and nbbo.get("ask", 0.0) >= nbbo["bid"]:
+                    nbbo_bid = float(nbbo["bid"])
+                    nbbo_ask = float(nbbo["ask"])
+                    if market_state in ("REGULAR", "PRE", "POST"):
+                        price = round((nbbo_bid + nbbo_ask) / 2.0, spec.price_decimals)
+                        quote_ts = now
+                    venue_label = "Alpaca NBBO"
+                    book_venue = "Alpaca/NBBO"
+
+            dollar_volume_24h = round(price * max(0.0, volume_24h), 2)
             book = _synthesize_equity_book(
                 spec=spec,
                 price=price,
                 volume_24h=volume_24h,
                 change_24h_pct=change_24h_pct,
                 timestamp=now,
+                market_state=market_state,
+                nbbo_bid=nbbo_bid,
+                nbbo_ask=nbbo_ask,
+                venue=book_venue,
             )
             self.orderbooks[spec.symbol] = book
 
@@ -757,7 +861,7 @@ class MarketFeed:
                 symbol=spec.symbol,
                 name=spec.name,
                 asset_class="equity",
-                venue="Yahoo Finance",
+                venue=venue_label,
                 price=round(price, spec.price_decimals),
                 bid=book.best_bid,
                 ask=book.best_ask,
@@ -772,6 +876,8 @@ class MarketFeed:
                 cross_venue_spread_bps=None,
                 market_open=market_open,
                 market_state=market_state,
+                quote_timestamp=quote_ts,
+                dollar_volume_24h=dollar_volume_24h,
             )
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             logger.warning("Failed parsing Yahoo equity quote for %s: %s", spec.symbol, exc)

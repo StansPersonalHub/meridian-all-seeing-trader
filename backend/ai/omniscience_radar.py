@@ -92,6 +92,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "ai_datacenter_cooling",
         "name": "AI Data Center, Neoclouds & Cooling",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "data center", "datacenter", "neocloud", "hyperscaler", "ai capex",
             "ai infrastructure", "blackwell", "ai chip", "liquid cooling", "ai server",
@@ -112,6 +113,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "nuclear_grid_power",
         "name": "Nuclear Power & Grid Bottleneck",
+        "polarity": "BULLISH_ON_TRIGGER",
         "triggers": [
             "nuclear", "smr", "uranium", "power grid", "electricity demand", "grid bottleneck",
             "power purchase", "data center power", "gas turbine", "blackout", "utility capex",
@@ -129,6 +131,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "semi_equipment",
         "name": "Semiconductor Equipment & Packaging",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "wafer fab", "foundry", "lithography", "euv", "cowos", "advanced packaging",
             "chipmaking", "semiconductor equipment", "fab expansion", "tsmc", "chips act",
@@ -145,6 +148,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "defense_drones_space",
         "name": "Defense Tech, Drones & Space Economy",
+        "polarity": "BULLISH_ON_TRIGGER",
         "triggers": [
             "defense contract", "pentagon", "drone", "autonomous drone", "missile", "nato",
             "defense spending", "satellite", "launch", "space", "aerospace", "military",
@@ -161,6 +165,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "glp1_biotech_medtech",
         "name": "GLP-1, Biotech FDA & Precision MedTech",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "fda approval", "clinical trial", "glp-1", "weight loss", "obesity drug",
             "phase 3", "biotech", "gene editing", "surgical robot", "breakthrough therapy",
@@ -177,6 +182,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "cybersecurity_zerotrust",
         "name": "Cybersecurity & Enterprise Zero-Trust",
+        "polarity": "BULLISH_ON_TRIGGER",
         "triggers": [
             "cyberattack", "ransomware", "data breach", "zero trust", "cybersecurity",
             "hack", "exploit", "state-sponsored", "endpoint security", "cloud security",
@@ -193,6 +199,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "quantum_photonics",
         "name": "Quantum Computing & Photonics",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "quantum computing", "qubit", "quantum chip", "error correction", "photonics",
             "laser optical", "willow", "quantum breakthrough",
@@ -208,6 +215,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "physical_ai_robotics",
         "name": "Physical AI & Warehouse Automation",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "humanoid", "robotics", "warehouse automation", "autonomous vehicle", "robotaxi",
             "physical ai", "factory automation", "machine vision", "lidar",
@@ -223,6 +231,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "copper_minerals_gold",
         "name": "Copper, Gold & Critical Minerals",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "copper", "gold surge", "gold record", "rare earth", "lithium", "critical minerals",
             "mining", "commodity supercycle", "silver", "metal shortage",
@@ -238,6 +247,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "fed_rates_fintech",
         "name": "Fed Rate Cycle, Private Credit & FinTech",
+        "polarity": "SENTIMENT_ALIGNED",
         "triggers": [
             "rate cut", "federal reserve", "powell", "cpi", "inflation", "treasury yield",
             "yield curve", "private credit", "m&a rebound", "ipo market", "fintech",
@@ -254,6 +264,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "energy_lng_shipping",
         "name": "Oil Shock, LNG & Maritime Shipping",
+        "polarity": "BULLISH_ON_TRIGGER",
         "triggers": [
             "crude oil", "opec", "lng", "natural gas", "tanker", "red sea", "strait of hormuz",
             "shipping rates", "freight", "oil surge", "pipeline",
@@ -269,6 +280,7 @@ CAUSAL_THEMES: list[dict[str, Any]] = [
     {
         "id": "reshoring_infrastructure",
         "name": "US Reshoring, Tariffs & Industrial Capex",
+        "polarity": "BULLISH_ON_TRIGGER",
         "triggers": [
             "tariff", "reshoring", "onshoring", "manufacturing", "infrastructure",
             "construction", "steel", "domestic supply chain", "industrial capex",
@@ -496,12 +508,15 @@ class OmniscienceRadar:
                 chg_1m = ((price - c_1m) / c_1m) * 100.0 if c_1m > 0 else 0.0
                 avg_vol = sum(vols[:-1]) / max(len(vols) - 1, 1) if len(vols) > 1 else (vols[-1] if vols else 0.0)
                 vol_surge = (vols[-1] / avg_vol) if (vols and avg_vol > 0) else 1.0
+                dollar_vol = price * max(avg_vol, vols[-1] if vols else 0.0)
                 return {
                     "price": round(price, 2),
                     "change_1d_pct": round(chg_1d, 2),
                     "change_5d_pct": round(chg_5d, 2),
                     "change_1m_pct": round(chg_1m, 2),
                     "volume_surge": round(min(vol_surge, 15.0), 2),
+                    "dollar_volume_usd": round(dollar_vol, 2),
+                    "is_liquid": bool(price >= 5.0 and dollar_vol >= 5_000_000.0),
                     "market_state": str(meta.get("marketState", "CLOSED")),
                 }
             except Exception as exc:
@@ -588,6 +603,7 @@ class OmniscienceRadar:
                 if direction not in ("LONG", "SHORT"):
                     direction = "LONG"
                 conv = max(40.0, min(95.0, float(item.get("conviction", 72))))
+                lead = news_items[0]
                 validated.append(
                     {
                         "symbol": sym,
@@ -598,7 +614,15 @@ class OmniscienceRadar:
                         "direction": direction,
                         "base_score": conv,
                         "causal_chain": str(item.get("causal_chain", ""))[:260],
-                        "trigger_headlines": [news_items[0].title],
+                        "trigger_headlines": [lead.title],
+                        "trigger_articles": [
+                            {
+                                "title": lead.title,
+                                "source": lead.source,
+                                "sentiment": round(float(lead.sentiment_score), 3),
+                                "published_at": float(lead.published_at),
+                            }
+                        ],
                         "order": 2,
                     }
                 )
@@ -639,6 +663,7 @@ class OmniscienceRadar:
                         "count": 0,
                         "high_impact": 0,
                         "headlines": [],
+                        "articles": [],
                         "categories": set(),
                     },
                 )
@@ -648,6 +673,14 @@ class OmniscienceRadar:
                     rec["high_impact"] += 1
                 if len(rec["headlines"]) < 3 and item.title not in rec["headlines"]:
                     rec["headlines"].append(item.title)
+                    rec["articles"].append(
+                        {
+                            "title": item.title,
+                            "source": item.source,
+                            "sentiment": round(float(item.sentiment_score), 3),
+                            "published_at": float(item.published_at),
+                        }
+                    )
                 rec["categories"].add(item.category)
 
         # ------------------------------------------------------------------
@@ -676,8 +709,22 @@ class OmniscienceRadar:
                     "top_headline": matched_news[0].title,
                 }
             )
-            direction = "SHORT" if avg_sent < -0.22 else "LONG"
+            # Respect true economic polarity: e.g. cyberattacks/blackouts/defense shocks are BULLISH for defense/security beneficiaries
+            if theme.get("polarity") == "BULLISH_ON_TRIGGER":
+                direction = "LONG"
+            else:
+                direction = "SHORT" if avg_sent < -0.18 else "LONG"
             base_theme_score = min(84.0, 56.0 + len(matched_news) * 3.5 + abs_intensity * 18.0)
+
+            trigger_articles = [
+                {
+                    "title": n.title,
+                    "source": n.source,
+                    "sentiment": round(float(n.sentiment_score), 3),
+                    "published_at": float(n.published_at),
+                }
+                for n in matched_news[:2]
+            ]
 
             for ben in theme["beneficiaries"]:
                 sym = ben["symbol"]
@@ -704,10 +751,18 @@ class OmniscienceRadar:
                         "base_score": score,
                         "causal_chain": chain,
                         "trigger_headlines": [n.title for n in matched_news[:2]],
+                        "trigger_articles": trigger_articles,
                         "order": ben["order"],
                     }
 
-        # Merge Direct News Hidden Gems (non-core SEC stocks explicitly named in breaking news!)
+        # Merge Direct News Hidden Gems with STRICT company-specific catalyst themes (ZERO cross-company merging!)
+        _CAT_LABELS = {
+            "EARNINGS": "Earnings catalyst",
+            "REGULATION": "Regulatory / FDA catalyst",
+            "MACRO": "Macro catalyst",
+            "MARKET": "Analyst / market catalyst",
+            "GENERAL": "Direct SEC mention",
+        }
         for sym, rec in direct_hits.items():
             if sym in SYMBOL_MAP and sym in candidates:
                 continue
@@ -717,10 +772,13 @@ class OmniscienceRadar:
             direction = "SHORT" if avg_s < -0.10 else "LONG"
             gem_bonus = 10.0 if sym not in SYMBOL_MAP else 0.0
             score = min(92.0, 54.0 + gem_bonus + rec["count"] * 5.0 + rec["high_impact"] * 6.0 + abs(avg_s) * 20.0)
-            cat_str = ", ".join(sorted(rec["categories"]))
+            sorted_cats = sorted(rec["categories"])
+            primary_cat = next((c for c in ("EARNINGS", "REGULATION", "MACRO", "MARKET") if c in rec["categories"]), "GENERAL")
+            specific_theme = f"{_CAT_LABELS.get(primary_cat, 'Direct SEC mention')} · {sym}"
+            cat_str = ", ".join(sorted_cats)
             chain = (
                 f"Direct live news mention across {rec['count']} article(s) [{cat_str}, sentiment {avg_s:+.2f}] -> "
-                f"Official SEC issuer {rec['company_name']} ({sym}, CIK {rec['cik']}) flagged for immediate quantitative screening."
+                f"Official SEC issuer {rec['company_name']} ({sym}, CIK {rec['cik']}) flagged for quantitative screening."
             )
             existing = candidates.get(sym)
             if existing is None or (sym not in SYMBOL_MAP and existing["discovery_type"] != "DIRECT_NEWS"):
@@ -729,11 +787,12 @@ class OmniscienceRadar:
                     "company_name": rec["company_name"],
                     "cik": rec["cik"],
                     "discovery_type": "DIRECT_NEWS",
-                    "theme": f"Breaking News ({cat_str})",
+                    "theme": specific_theme,
                     "direction": direction,
                     "base_score": score,
                     "causal_chain": chain,
                     "trigger_headlines": rec["headlines"],
+                    "trigger_articles": rec["articles"],
                     "order": 1,
                 }
 
@@ -752,7 +811,7 @@ class OmniscienceRadar:
         )[: max_discoveries + 4]
 
         # ------------------------------------------------------------------
-        # 4. Live Yahoo Finance Quantitative Reality Check (Early Entry vs Exhausted)
+        # 4. Live Yahoo Finance Quantitative Reality Check (Early Entry vs Exhausted + Liquidity)
         # ------------------------------------------------------------------
         quant_results = await asyncio.gather(
             *(self._fetch_yahoo_quick_quant(c["symbol"]) for c in shortlist),
@@ -772,17 +831,15 @@ class OmniscienceRadar:
             direction = cand["direction"]
 
             adj = 0.0
-            # Volume confirmation boost
             if vol_surge >= 1.35:
                 adj += min(8.0, (vol_surge - 1.0) * 4.5)
-            # Early trend confirmation vs chasing exhaustion
             dir_5d = chg_5d if direction == "LONG" else -chg_5d
             if 1.0 <= dir_5d <= 12.0:
-                adj += 5.0  # Sweet-spot early breakout confirmation
+                adj += 5.0
             elif dir_5d > 22.0:
-                adj -= 12.0  # Exhausted — penalize chasing vertical spikes
+                adj -= 12.0
             elif dir_5d < -12.0:
-                adj -= 5.0  # Fighting steep price action
+                adj -= 5.0
 
             conviction = round(max(15.0, min(97.0, cand["base_score"] + adj)), 1)
             is_hidden_gem = sym not in SYMBOL_MAP
@@ -796,11 +853,14 @@ class OmniscienceRadar:
                 "conviction_score": conviction,
                 "causal_chain": cand["causal_chain"],
                 "trigger_headlines": cand["trigger_headlines"],
+                "trigger_articles": cand.get("trigger_articles", []),
                 "price": q["price"],
                 "change_1d_pct": chg_1d,
                 "change_5d_pct": chg_5d,
                 "change_1m_pct": chg_1m,
                 "volume_surge": vol_surge,
+                "dollar_volume_usd": q.get("dollar_volume_usd", 0.0),
+                "is_liquid": q.get("is_liquid", True),
                 "market_state": q["market_state"],
                 "is_hidden_gem": is_hidden_gem,
                 "order": cand["order"],
@@ -808,13 +868,25 @@ class OmniscienceRadar:
             }
             final_discoveries.append(record)
 
-            # Record Causal Ripple edges in Temporal Knowledge Graph for unlimited memory
+            # Record STRICT 2-hop provenance edges (NewsEvent -> Theme -> Symbol) in Temporal Knowledge Graph
             if memory_graph is not None:
                 try:
                     th_id = f"theme:{re.sub(r'[^a-z0-9]+', '_', cand['theme'].lower()).strip('_')}"
                     sym_id = f"symbol:{sym}"
-                    memory_graph.upsert_node(th_id, "Theme", cand["theme"], {"last_seen": now}, now=now)
-                    memory_graph.upsert_node(sym_id, "Symbol", sym, {"company_name": cand["company_name"], "cik": cand["cik"]}, now=now)
+                    memory_graph.upsert_node(
+                        th_id,
+                        "Theme",
+                        cand["theme"],
+                        {"last_seen": now, "discovery_type": cand["discovery_type"]},
+                        now=now,
+                    )
+                    memory_graph.upsert_node(
+                        sym_id,
+                        "Symbol",
+                        sym,
+                        {"company_name": cand["company_name"], "cik": cand["cik"]},
+                        now=now,
+                    )
                     memory_graph.upsert_edge(
                         th_id,
                         "CAUSAL_RIPPLE",
@@ -823,6 +895,31 @@ class OmniscienceRadar:
                         props={"direction": direction, "order": cand["order"], "type": cand["discovery_type"]},
                         now=now,
                     )
+                    for art in cand.get("trigger_articles", [])[:2]:
+                        title = str(art.get("title", "")).strip()
+                        if not title:
+                            continue
+                        n_slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:48]
+                        news_id = f"news:{n_slug}"
+                        memory_graph.upsert_node(
+                            news_id,
+                            "NewsEvent",
+                            title[:140],
+                            {
+                                "source": art.get("source", ""),
+                                "sentiment": art.get("sentiment", 0.0),
+                                "published_at": art.get("published_at", now),
+                            },
+                            now=now,
+                        )
+                        memory_graph.upsert_edge(
+                            news_id,
+                            "TRIGGERS",
+                            th_id,
+                            weight=max(0.2, abs(float(art.get("sentiment", 0.0)))),
+                            props={"source": art.get("source", "")},
+                            now=now,
+                        )
                 except Exception:
                     pass
 

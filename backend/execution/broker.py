@@ -501,20 +501,30 @@ class PaperBroker:
         exit_notional_acct = (fill_price * pos.quantity) / fx
         close_fee_acct = exit_notional_acct * (float(cfg.taker_fee_bps) / 10000.0)
 
+        ts = now if now is not None else time.time()
+        hold_seconds = max(0.0, ts - pos.opened_at)
+
+        # Realistic US equity short-borrow fee (annualized APR prorated by exact hold time)
+        borrow_fee_acct = 0.0
+        is_equity = "-" not in symbol
+        if pos.side == "SHORT" and is_equity and hold_seconds > 0.0:
+            apr_pct = max(0.0, float(getattr(cfg, "equity_short_borrow_apr_pct", 1.5)))
+            borrow_fee_acct = entry_notional_acct * (apr_pct / 100.0) * (hold_seconds / (365.0 * 86400.0))
+
+        total_close_cost_acct = close_fee_acct + borrow_fee_acct
+
         sign = 1.0 if pos.side == "LONG" else -1.0
         gross_pnl_acct = ((fill_price - pos.entry_price) * pos.quantity * sign) / fx
 
-        # Drift-free settlement: returns reserved entry_notional_acct + gross_pnl_acct - close_fee_acct
-        self.cash += entry_notional_acct + gross_pnl_acct - close_fee_acct
+        # Drift-free settlement: returns reserved entry_notional_acct + gross_pnl_acct - total_close_cost_acct
+        self.cash += entry_notional_acct + gross_pnl_acct - total_close_cost_acct
 
-        # Net roundtrip realized PnL includes both opening (remaining) and closing fees
-        net_realized_pnl_acct = gross_pnl_acct - pos.fees_paid - close_fee_acct
+        # Net roundtrip realized PnL includes opening fee, closing fee, and any equity short-borrow cost
+        net_realized_pnl_acct = gross_pnl_acct - pos.fees_paid - total_close_cost_acct
         net_realized_pnl_pct = (
             (net_realized_pnl_acct / entry_notional_acct * 100.0) if entry_notional_acct > 0.0 else 0.0
         )
 
-        ts = now if now is not None else time.time()
-        hold_seconds = max(0.0, ts - pos.opened_at)
         entry_contribs = self._entry_agent_contributions.pop(symbol, {})
         self._position_atr.pop(symbol, None)
         self._position_fx.pop(symbol, None)
@@ -532,7 +542,7 @@ class PaperBroker:
             exit_price=fill_price,
             fill_price=fill_price,
             slippage_bps=round(slippage_bps, 4),
-            fee_usd=round(close_fee_acct, 6),
+            fee_usd=round(total_close_cost_acct, 6),
             realized_pnl=round(net_realized_pnl_acct, 6),
             realized_pnl_pct=round(net_realized_pnl_pct, 4),
             hold_seconds=round(hold_seconds, 2),

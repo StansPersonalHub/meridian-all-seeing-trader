@@ -98,6 +98,8 @@ class MarketTick(BaseModel):
     cross_venue_spread_bps: float | None = None
     market_open: bool = True
     market_state: str = "REGULAR"  # "REGULAR" | "PRE" | "POST" | "CLOSED" | "24/7"
+    quote_timestamp: float | None = None
+    dollar_volume_24h: float = 0.0
 
 
 class NewsItem(BaseModel):
@@ -323,9 +325,13 @@ class BotConfig(BaseModel):
     partial_tp_enabled: bool = True
     mtf_filter_enabled: bool = True
     allow_shorting: bool = True
+    allow_short_small_caps: bool = False
     cooldown_seconds: int = 300
-    trade_extended_hours: bool = True
+    trade_extended_hours: bool = False
     trade_equities_when_closed: bool = False
+    min_equity_dollar_volume_usd: float = 5_000_000.0
+    min_equity_price_usd: float = 5.0
+    equity_short_borrow_apr_pct: float = 1.5
     auto_promote_discoveries: bool = True
     max_dynamic_symbols: int = 8
     strategy_weights: dict[str, float] = Field(
