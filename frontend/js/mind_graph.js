@@ -429,14 +429,27 @@ export class OculusGraphCanvas {
         (focusId && isFocused && n.type !== 'NewsEvent');
 
       if (showLabel) {
+        let rawText = String(n.label || '');
+        if (n.type === 'Theme') {
+          rawText = rawText
+            .replace(/^Breaking News\s*\(/i, 'News: ')
+            .replace(/\)$/, '')
+            .replace(/& Enterprise Zero-Trust/i, '')
+            .replace(/, Private Credit & FinTech/i, '')
+            .trim();
+        }
         const text =
           n.type === 'Core'
             ? 'OCULUS'
             : n.type === 'NewsEvent'
-              ? n.label.slice(0, 34) + (n.label.length > 34 ? '…' : '')
-              : n.label.length > 22
-                ? n.label.slice(0, 21) + '…'
-                : n.label;
+              ? rawText.slice(0, 32) + (rawText.length > 32 ? '…' : '')
+              : n.type === 'Theme'
+                ? rawText.length > 15
+                  ? rawText.slice(0, 14) + '…'
+                  : rawText
+                : rawText.length > 18
+                  ? rawText.slice(0, 17) + '…'
+                  : rawText;
 
         ctx.font =
           n.type === 'Symbol' || n.type === 'Core'

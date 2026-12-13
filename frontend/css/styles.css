@@ -4341,7 +4341,20 @@ a {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+#mind-graph-filters {
+  display: inline-flex;
+  grid-template-columns: none;
+  flex-wrap: nowrap;
+  width: auto;
+  flex-shrink: 0;
+}
+
+#mind-graph-filters .seg-pill {
+  white-space: nowrap;
+  padding: 4px 10px;
 }
 
 .mind-canvas-wrap {

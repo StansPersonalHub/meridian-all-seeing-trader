@@ -748,9 +748,12 @@ function connectWebSocket() {
             }
           }
         } else if (msg.type === 'thought_event' && msg.event) {
-          state.thoughtStream = [msg.event, ...(state.thoughtStream || [])].slice(0, 80);
-          renderDeskThoughtRibbon();
-          if (state.activeView === 'mind') renderMindThoughtFeed();
+          const existing = state.thoughtStream || [];
+          if (!existing.some((x) => x.id === msg.event.id)) {
+            state.thoughtStream = [msg.event, ...existing].slice(0, 80);
+            renderDeskThoughtRibbon();
+            if (state.activeView === 'mind') renderMindThoughtFeed();
+          }
         } else if (msg.type === 'state_snapshot' || msg.ticks || msg.metrics) {
           applySnapshot(msg);
         }
