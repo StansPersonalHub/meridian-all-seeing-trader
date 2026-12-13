@@ -1,0 +1,16 @@
+services:
+  meridian:
+    build: .
+    container_name: meridian-all-seeing-eye
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./data:/app/data
+      - ./experiments:/app/experiments
+      - ./meridian.db:/app/meridian.db
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

@@ -1,0 +1,1237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Meridian — Quantitative Trading Desk</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/css/styles.css" />
+</head>
+<body>
+  <div class="terminal-shell">
+    <!-- ================================================================
+         TOP TELEMETRY RAIL (56px)
+         ================================================================ -->
+    <header class="top-rail">
+      <div class="rail-left">
+        <div class="brand-lockup">
+          <img
+            src="/static/assets/meridian-emblem.jpg"
+            alt="Meridian emblem"
+            class="brand-emblem"
+            width="30"
+            height="30"
+          />
+          <div class="brand-meta">
+            <span class="brand-wordmark">Meridian</span>
+            <span class="brand-telemetry">
+              <span id="ws-status-dot" class="status-dot connecting" title="Feed connection status"></span>
+              <span id="ws-status-label">Connecting</span>
+              <span class="muted">·</span>
+              <span id="rail-latency" class="mono">-- ms</span>
+            </span>
+          </div>
+        </div>
+
+        <span class="rail-divider" aria-hidden="true"></span>
+
+        <nav class="main-nav" aria-label="Primary workspace navigation">
+          <button class="nav-tab active" data-view="desk" type="button">
+            <span data-icon="activity" data-icon-size="14"></span>
+            <span>Desk</span>
+          </button>
+          <button class="nav-tab" data-view="experiment" type="button">
+            <span data-icon="eye" data-icon-size="14"></span>
+            <span>Experiment</span>
+          </button>
+          <button class="nav-tab" data-view="news" type="button">
+            <span data-icon="newspaper" data-icon-size="14"></span>
+            <span>News</span>
+          </button>
+          <button class="nav-tab" data-view="swarm" type="button">
+            <span data-icon="layers" data-icon-size="14"></span>
+            <span>Swarm</span>
+          </button>
+          <button class="nav-tab" data-view="backtest" type="button">
+            <span data-icon="flask" data-icon-size="14"></span>
+            <span>Backtest</span>
+          </button>
+          <button class="nav-tab" data-view="ledger" type="button">
+            <span data-icon="bookOpen" data-icon-size="14"></span>
+            <span>Ledger</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="rail-right">
+        <div class="rail-metrics">
+          <div class="rail-metric">
+            <span class="rail-metric-label">Portfolio NAV</span>
+            <span id="rail-nav" class="rail-metric-value">€5,000.00</span>
+          </div>
+          <div class="rail-metric">
+            <span class="rail-metric-label">Total P&amp;L</span>
+            <span id="rail-total-pnl" class="rail-metric-value">€0.00 (0.00%)</span>
+          </div>
+          <div class="rail-metric">
+            <span class="rail-metric-label">Unrealized</span>
+            <span id="rail-unrealized" class="rail-metric-value">€0.00</span>
+          </div>
+          <div class="rail-metric">
+            <span class="rail-metric-label">Win rate</span>
+            <span id="rail-win-rate" class="rail-metric-value">0.0%</span>
+          </div>
+          <div class="rail-metric rail-metric-risk">
+            <span class="rail-metric-label">Risk</span>
+            <span id="rail-risk-badge" class="risk-badge nominal">Nominal</span>
+          </div>
+        </div>
+
+        <span class="rail-divider" aria-hidden="true"></span>
+
+        <div class="rail-controls">
+          <button id="btn-auto-toggle" class="auto-switch active" type="button" aria-pressed="true">
+            <span class="switch-track"><span class="switch-thumb"></span></span>
+            <span>Auto<span class="auto-trading-word"> trading</span>:</span>
+            <span id="auto-switch-state" class="auto-switch-state">Active</span>
+          </button>
+          <button id="btn-kill-switch" class="kill-btn" type="button">
+            <span data-icon="power"></span>
+            <span id="kill-btn-label">Kill switch</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- ================================================================
+         WORKSPACE CONTAINER (Left Sidebar + Main Views)
+         ================================================================ -->
+    <div class="workspace">
+      <!-- Persistent Slim Left Watchlist Sidebar (256px) -->
+      <aside class="watchlist-sidebar" aria-label="Market watchlist">
+        <div class="sidebar-header">
+          <div class="sidebar-title-row">
+            <span class="sidebar-title">Watchlist</span>
+            <span id="watchlist-count" class="sidebar-count">10 symbols</span>
+          </div>
+          <div class="segmented-pills" role="tablist" aria-label="Asset class filter">
+            <button class="seg-pill active" data-asset-filter="all" type="button">All</button>
+            <button class="seg-pill" data-asset-filter="crypto" type="button">Crypto</button>
+            <button class="seg-pill" data-asset-filter="equity" type="button">Equities</button>
+          </div>
+          <div class="macro-strip" aria-label="Live macro telemetry">
+            <span id="macro-eur-usd" class="macro-fx mono">EUR/USD 1.0800</span>
+            <span id="macro-fng-pill" class="macro-fng-pill neutral mono">F&amp;G -- · Neutral</span>
+          </div>
+        </div>
+
+        <div id="watchlist-items" class="watchlist-items">
+          <!-- Populated dynamically -->
+        </div>
+
+        <div class="sidebar-equity-card">
+          <div class="sidebar-eq-head">
+            <span class="sidebar-eq-label">Session equity</span>
+            <span id="sidebar-eq-ret" class="sidebar-eq-ret muted">0.00%</span>
+          </div>
+          <div id="sidebar-eq-nav" class="sidebar-eq-nav">€5,000.00</div>
+          <div class="sidebar-sparkline-box">
+            <canvas id="sidebar-sparkline-canvas"></canvas>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="main-stage">
+        <!-- ==============================================================
+             VIEW 1: LIVE DESK
+             ============================================================== -->
+        <section id="view-desk" class="view-panel workspace-view active">
+          <!-- Symbol Header Bar -->
+          <div class="panel symbol-header-bar">
+            <div class="sym-head-left">
+              <div class="sym-identity">
+                <div class="sym-title-row">
+                  <span id="desk-symbol" class="sym-ticker">BTC-USD</span>
+                  <span id="desk-venue" class="badge">Coinbase · Kraken</span>
+                  <span id="desk-regime" class="badge gold">Evaluating</span>
+                </div>
+                <span id="desk-name" class="sym-full-name">Bitcoin</span>
+              </div>
+
+              <div class="sym-price-block">
+                <span id="desk-price" class="sym-live-price">--</span>
+                <span id="desk-change" class="sym-change muted">--</span>
+              </div>
+
+              <div class="sym-stats-strip">
+                <div class="sym-stat">
+                  <span class="sym-stat-label">Spread</span>
+                  <span id="desk-spread" class="sym-stat-val">-- bps</span>
+                </div>
+                <div class="sym-stat">
+                  <span class="sym-stat-label">Cross-venue basis</span>
+                  <span id="desk-basis" class="sym-stat-val">--</span>
+                </div>
+                <div class="sym-stat">
+                  <span class="sym-stat-label">24h range</span>
+                  <span id="desk-range" class="sym-stat-val">--</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="sym-head-right">
+              <div class="toolbar-group" role="group" aria-label="Timeframe">
+                <button class="tf-btn" data-tf="1m" type="button">1m</button>
+                <button class="tf-btn active" data-tf="5m" type="button">5m</button>
+                <button class="tf-btn" data-tf="15m" type="button">15m</button>
+                <button class="tf-btn" data-tf="1h" type="button">1h</button>
+              </div>
+
+              <div class="toolbar-group" role="group" aria-label="Chart overlays">
+                <button class="overlay-btn active" data-overlay="ema" type="button">EMA</button>
+                <button class="overlay-btn active" data-overlay="vwap" type="button">VWAP</button>
+                <button class="overlay-btn" data-overlay="bb" type="button">BB</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2-Column Desk Grid -->
+          <div class="desk-grid">
+            <!-- Left Primary Column (~70%) -->
+            <div class="desk-left">
+              <!-- Hero Candlestick Chart -->
+              <div class="panel chart-panel">
+                <div class="chart-top-bar">
+                  <div id="chart-ohlc-hud" class="chart-ohlc-hud">
+                    <span>O<strong>--</strong></span>
+                    <span>H<strong>--</strong></span>
+                    <span>L<strong>--</strong></span>
+                    <span>C<strong>--</strong></span>
+                    <span>Vol<strong>--</strong></span>
+                  </div>
+                  <div class="chart-legend">
+                    <span class="legend-item chart-legend-item">
+                      <span class="legend-swatch" style="background-color:#D4A853;"></span>
+                      <span>EMA 9</span>
+                    </span>
+                    <span class="legend-item chart-legend-item">
+                      <span class="legend-swatch" style="background-color:#6B9BD2;"></span>
+                      <span>EMA 21</span>
+                    </span>
+                    <span class="legend-item chart-legend-item">
+                      <span class="legend-swatch" style="background-color:#7C8594;"></span>
+                      <span>EMA 55</span>
+                    </span>
+                    <span class="legend-item chart-legend-item">
+                      <span class="legend-swatch" style="background-color:#D8DCE2;"></span>
+                      <span>VWAP</span>
+                    </span>
+                  </div>
+                </div>
+                <div class="candle-canvas-wrap">
+                  <canvas id="candlestick-canvas"></canvas>
+                </div>
+              </div>
+
+              <!-- Bottom Tabbed Dock -->
+              <div class="panel">
+                <div class="dock-header">
+                  <div class="dock-tabs" role="tablist">
+                    <button class="dock-tab active" data-dock="positions" type="button">
+                      <span>Open positions</span>
+                      <span id="dock-pos-count" class="dock-count">0</span>
+                    </button>
+                    <button class="dock-tab" data-dock="equity" type="button">
+                      <span>Portfolio equity curve</span>
+                    </button>
+                    <button class="dock-tab" data-dock="ticket" type="button">
+                      <span>Order ticket</span>
+                    </button>
+                  </div>
+                  <span id="dock-exposure-meta" class="mono muted" style="font-size:11.5px;">
+                    Gross exposure: €0.00 (0.0%)
+                  </span>
+                </div>
+
+                <!-- Dock Pane 1: Open Positions -->
+                <div id="dock-pane-positions" class="dock-pane active">
+                  <div class="table-scroll">
+                    <table class="data-table positions-table">
+                      <thead>
+                        <tr>
+                          <th>Symbol</th>
+                          <th>Side</th>
+                          <th class="right">Qty</th>
+                          <th class="right">Entry</th>
+                          <th class="right">Mark</th>
+                          <th>SL / TP progress</th>
+                          <th class="right">Unrealized P&amp;L</th>
+                          <th class="right">Hold</th>
+                          <th class="right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody id="positions-tbody">
+                        <tr>
+                          <td colspan="9" class="empty-state">No open positions. Autonomous engine monitors all active symbols.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <!-- Dock Pane 2: Portfolio Equity Curve -->
+                <div id="dock-pane-equity" class="dock-pane">
+                  <div class="equity-summary-row">
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Portfolio NAV</span>
+                      <span id="eq-nav" class="mini-kpi-val">€5,000.00</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Available cash</span>
+                      <span id="eq-cash" class="mini-kpi-val">€5,000.00</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Realized P&amp;L</span>
+                      <span id="eq-realized" class="mini-kpi-val">€0.00</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Unrealized P&amp;L</span>
+                      <span id="eq-unrealized" class="mini-kpi-val">€0.00</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Max drawdown</span>
+                      <span id="eq-maxdd" class="mini-kpi-val">0.00%</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Sharpe ratio</span>
+                      <span id="eq-sharpe" class="mini-kpi-val">0.00</span>
+                    </div>
+                  </div>
+                  <div class="equity-canvas-wrap">
+                    <canvas id="equity-curve-canvas"></canvas>
+                  </div>
+                </div>
+
+                <!-- Dock Pane 3: Manual Order Ticket -->
+                <div id="dock-pane-ticket" class="dock-pane">
+                  <div class="order-ticket-grid">
+                    <form id="manual-order-form" class="ticket-form">
+                      <div class="form-row-2">
+                        <div class="field">
+                          <label for="ticket-symbol">Instrument</label>
+                          <select id="ticket-symbol" class="select mono"></select>
+                        </div>
+                        <div class="field">
+                          <label>Side</label>
+                          <div class="side-toggle">
+                            <button id="ticket-side-buy" class="side-btn active-buy" type="button" data-side="BUY">Buy / Long</button>
+                            <button id="ticket-side-sell" class="side-btn" type="button" data-side="SELL">Sell / Short</button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="field">
+                        <label id="ticket-notional-label" for="ticket-notional">Notional size (EUR)</label>
+                        <input id="ticket-notional" class="input mono" type="number" min="50" step="50" value="500" required />
+                        <div class="size-chips">
+                          <button class="size-chip" type="button" data-size="250">€250</button>
+                          <button class="size-chip" type="button" data-size="500">€500</button>
+                          <button class="size-chip" type="button" data-size="1000">€1,000</button>
+                          <button class="size-chip" type="button" data-size="1500">€1,500</button>
+                        </div>
+                      </div>
+
+                      <div class="form-row-2">
+                        <div class="field">
+                          <label for="ticket-sl-pct">Stop loss (%)</label>
+                          <input id="ticket-sl-pct" class="input mono" type="number" min="0.1" max="25" step="0.1" value="1.8" />
+                        </div>
+                        <div class="field">
+                          <label for="ticket-tp-pct">Take profit (%)</label>
+                          <input id="ticket-tp-pct" class="input mono" type="number" min="0.1" max="50" step="0.1" value="3.6" />
+                        </div>
+                      </div>
+
+                      <button id="ticket-submit-btn" class="btn btn-pos" type="submit">
+                        Submit buy order
+                      </button>
+                    </form>
+
+                    <div class="ticket-preview">
+                      <div class="ticket-preview-title">Execution estimate</div>
+                      <div class="preview-line">
+                        <span>Reference price</span>
+                        <span id="prev-price">--</span>
+                      </div>
+                      <div class="preview-line">
+                        <span>Estimated quantity</span>
+                        <span id="prev-qty">--</span>
+                      </div>
+                      <div class="preview-line">
+                        <span>Stop loss level</span>
+                        <span id="prev-sl" class="neg">--</span>
+                      </div>
+                      <div class="preview-line">
+                        <span>Take profit level</span>
+                        <span id="prev-tp" class="pos">--</span>
+                      </div>
+                      <div class="preview-line">
+                        <span>Risk / reward ratio</span>
+                        <span id="prev-rr">1 : 2.00</span>
+                      </div>
+                      <div class="preview-line">
+                        <span>Estimated taker fee</span>
+                        <span id="prev-fee">€0.30</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Telemetry Column (~30%, 340px) -->
+            <div class="desk-right">
+              <!-- 6-Agent Alpha Consensus Card -->
+              <div class="panel">
+                <div class="panel-header">
+                  <span class="panel-title">Alpha consensus</span>
+                  <span id="consensus-action-pill" class="badge">Hold</span>
+                </div>
+                <div class="panel-body">
+                  <div class="consensus-hero">
+                    <div class="consensus-score-block">
+                      <span id="consensus-score" class="consensus-score">0.0</span>
+                      <span class="muted mono" style="font-size:11px;">/ 100</span>
+                    </div>
+                    <span id="consensus-conf" class="consensus-conf">Conf 0%</span>
+                  </div>
+
+                  <div class="composite-gauge">
+                    <div class="composite-gauge-center"></div>
+                    <div id="consensus-gauge-bar" class="composite-gauge-bar"></div>
+                  </div>
+
+                  <div class="indicator-strip">
+                    <div class="ind-cell">
+                      <span>RSI 14</span>
+                      <span id="ind-rsi">--</span>
+                    </div>
+                    <div class="ind-cell">
+                      <span>ADX 14</span>
+                      <span id="ind-adx">--</span>
+                    </div>
+                    <div class="ind-cell">
+                      <span>ATR</span>
+                      <span id="ind-atr">--</span>
+                    </div>
+                  </div>
+
+                  <div class="ai-gate-strip">
+                    <div class="ind-cell">
+                      <span>MTF bias</span>
+                      <span id="ind-mtf-bias">--</span>
+                    </div>
+                    <div class="ind-cell ai-ev-cell">
+                      <span>Net EV</span>
+                      <div class="ai-ev-val-row">
+                        <span id="ind-net-ev" class="mono">-- bps</span>
+                        <span id="ind-ai-verdict" class="badge ai-verdict-pill">Hold</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div id="agent-votes-list" class="agent-votes-list">
+                    <!-- Populated dynamically -->
+                  </div>
+                </div>
+              </div>
+
+              <!-- Live L2 Orderbook Depth Ladder -->
+              <div class="panel">
+                <div class="panel-header">
+                  <span class="panel-title">Orderbook depth</span>
+                  <span id="ob-venue-spread" class="mono muted" style="font-size:11px;">-- bps</span>
+                </div>
+                <div class="panel-body">
+                  <div class="ob-head-row">
+                    <span>Price</span>
+                    <span>Size</span>
+                    <span>Total</span>
+                  </div>
+                  <div id="ob-asks" class="ob-side"></div>
+                  <div class="ob-spread-bar">
+                    <span id="ob-mid-price">--</span>
+                    <span id="ob-spread-label" class="muted">Spread -- bps</span>
+                  </div>
+                  <div id="ob-bids" class="ob-side"></div>
+
+                  <div class="obi-meter">
+                    <div class="obi-head">
+                      <span>Orderbook imbalance (OBI)</span>
+                      <span id="ob-obi-value" class="mono">0.0%</span>
+                    </div>
+                    <div class="agent-bar-track">
+                      <div class="agent-bar-center"></div>
+                      <div id="ob-obi-bar" class="agent-bar-fill"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Compact News & Execution Feed -->
+              <div class="panel">
+                <div class="panel-header">
+                  <span class="panel-title">News &amp; fills</span>
+                  <div class="toolbar-group">
+                    <button class="tf-btn active" data-compact-feed="news" type="button">Wire</button>
+                    <button class="tf-btn" data-compact-feed="fills" type="button">Fills</button>
+                  </div>
+                </div>
+                <div class="panel-body">
+                  <div id="compact-feed-list" class="compact-feed-list">
+                    <div class="empty-state" style="padding:14px 8px;">Awaiting live wire updates.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 2: EXPERIMENT (ALL-SEEING EYE COMMAND CENTER)
+             ============================================================== -->
+        <section id="view-experiment" class="view-panel workspace-view">
+          <!-- All-Seeing Oculus Editorial Hero Banner -->
+          <div class="oculus-hero-banner">
+            <img
+              src="/static/assets/meridian-oculus-hero.jpg"
+              alt="Meridian All-Seeing Oculus chronometer aperture"
+              class="oculus-hero-img"
+            />
+            <div class="oculus-hero-scrim" aria-hidden="true"></div>
+            <div class="oculus-hero-content">
+              <div class="oculus-hero-eyebrow">
+                <span data-icon="eye" data-icon-size="14"></span>
+                <span>Meridian scientific paper-trading trial</span>
+              </div>
+              <h1 class="oculus-hero-title">All-Seeing Eye · Live Experiment</h1>
+              <div class="oculus-meta-line">
+                <span id="exp-id" class="mono secondary">exp-pending</span>
+                <span class="muted">·</span>
+                <span id="exp-elapsed" class="mono">Day 0.0 of 14</span>
+                <span class="muted">·</span>
+                <span id="exp-config-hash" class="mono muted">cfg --------</span>
+                <span id="exp-chain-pill" class="badge pos oculus-chain-pill">
+                  <span data-icon="shieldCheck" data-icon-size="13"></span>
+                  <span>SHA-256 Chain Verified · 0 records</span>
+                </span>
+              </div>
+
+              <div class="oculus-progress-block">
+                <div class="oculus-progress-head">
+                  <span class="muted">14-day scientific horizon</span>
+                  <span id="exp-progress-label" class="mono gold">0.0% · 14.0d remaining</span>
+                </div>
+                <div class="oculus-progress-track">
+                  <div id="exp-progress-fill" class="oculus-progress-fill" style="width:0%;"></div>
+                </div>
+              </div>
+
+              <div class="oculus-hero-actions">
+                <button id="btn-exp-report-md" class="btn btn-sm" type="button">
+                  <span data-icon="fileText" data-icon-size="14"></span>
+                  <span>Export report (.md)</span>
+                </button>
+                <button id="btn-exp-report-json" class="btn btn-sm" type="button">
+                  <span data-icon="download" data-icon-size="14"></span>
+                  <span>Export audit (.json)</span>
+                </button>
+                <button id="btn-exp-new-trial" class="btn btn-primary btn-sm" type="button">
+                  <span data-icon="refresh" data-icon-size="14"></span>
+                  <span id="btn-exp-new-trial-label">New €5,000 trial</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 5-Card Benchmark KPI Row -->
+          <div class="exp-kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Live NAV (EUR)</span>
+              <span id="exp-kpi-nav" class="kpi-val">€5,000.00</span>
+              <span id="exp-kpi-nav-sub" class="kpi-sub mono muted">vs €5,000.00 start</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Strategy return</span>
+              <span id="exp-kpi-return" class="kpi-val">+0.00%</span>
+              <span id="exp-kpi-return-sub" class="kpi-sub mono muted">Net P&amp;L: €0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Crypto basket benchmark</span>
+              <span id="exp-kpi-basket" class="kpi-val">+0.00%</span>
+              <span id="exp-kpi-basket-sub" class="kpi-sub mono muted">BTC: +0.00% · Equal-wt B&amp;H</span>
+            </div>
+            <div class="kpi-card exp-kpi-alpha-card">
+              <span class="kpi-label">Live alpha vs basket</span>
+              <span id="exp-kpi-alpha" class="kpi-val gold">+0.00%</span>
+              <span id="exp-kpi-alpha-sub" class="kpi-sub mono muted">vs BTC: +0.00%</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Fee drag &amp; slippage</span>
+              <span id="exp-kpi-fees" class="kpi-val">0.00%</span>
+              <span id="exp-kpi-fees-sub" class="kpi-sub mono muted">€0.00 fees paid</span>
+            </div>
+          </div>
+
+          <!-- 2-Column Intelligence Grid -->
+          <div class="exp-intel-grid">
+            <!-- Left Column: Built-In AI Brain & Online Bayesian Learning -->
+            <div class="exp-col">
+              <div class="panel">
+                <div class="panel-header">
+                  <div class="panel-title-stack">
+                    <span class="panel-title">
+                      <span data-icon="cpu" data-icon-size="14"></span>
+                      <span>Built-in AI brain &amp; Bayesian learning</span>
+                    </span>
+                    <span id="ai-brain-mode" class="panel-subtitle">Meridian Bayesian Quant AI</span>
+                  </div>
+                  <span id="ai-llm-badge" class="badge gold">Local Bayesian AI</span>
+                </div>
+                <div class="panel-body exp-ai-body">
+                  <!-- 4 Compact EV-Gate Stat Tiles -->
+                  <div class="ai-ev-stats">
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Evaluations</span>
+                      <span id="ai-stat-evals" class="mini-kpi-val">0</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Approved</span>
+                      <span id="ai-stat-approved" class="mini-kpi-val pos">0</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Vetoed (Low EV)</span>
+                      <span id="ai-stat-veto-ev" class="mini-kpi-val warn">0</span>
+                    </div>
+                    <div class="mini-kpi">
+                      <span class="mini-kpi-label">Vetoed (MTF)</span>
+                      <span id="ai-stat-veto-mtf" class="mini-kpi-val neg">0</span>
+                    </div>
+                  </div>
+
+                  <!-- 7-Agent Online Bayesian Learning Table -->
+                  <div class="exp-subhead">
+                    <span class="exp-subhead-title">7-agent online Bayesian calibration</span>
+                    <span id="ai-learning-updates" class="mono muted">0 updates</span>
+                  </div>
+                  <div class="table-scroll">
+                    <table class="data-table compact-table">
+                      <thead>
+                        <tr>
+                          <th>Agent</th>
+                          <th class="right">Base wt</th>
+                          <th class="right">AI multiplier</th>
+                          <th class="right">Posterior win rate</th>
+                        </tr>
+                      </thead>
+                      <tbody id="ai-bayesian-tbody">
+                        <tr>
+                          <td colspan="4" class="empty-state">Initializing Bayesian priors.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- Live AI Decision Theses Feed -->
+                  <div class="exp-subhead" style="margin-top:4px;">
+                    <span class="exp-subhead-title">Live AI decision theses</span>
+                    <span id="ai-theses-count" class="mono muted">0 recent</span>
+                  </div>
+                  <div id="ai-theses-list" class="ai-theses-list">
+                    <div class="empty-state" style="padding:18px 8px;">Awaiting live EV-gated AI evaluations.</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Live Capital Readiness Scorecard & SHA-256 Audit Chain -->
+            <div class="exp-col">
+              <!-- Live Capital Readiness Scorecard -->
+              <div class="panel">
+                <div class="panel-header">
+                  <span class="panel-title">
+                    <span data-icon="shieldCheck" data-icon-size="14"></span>
+                    <span>Live capital readiness scorecard</span>
+                  </span>
+                  <span id="exp-readiness-verdict" class="badge gold">In progress</span>
+                </div>
+                <div class="panel-body">
+                  <div id="exp-readiness-gates" class="readiness-gates-list">
+                    <div class="empty-state" style="padding:18px 8px;">Evaluating institutional deployment gates.</div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- SHA-256 Cryptographic Audit Chain Log -->
+              <div class="panel">
+                <div class="panel-header">
+                  <div class="panel-title-stack">
+                    <span class="panel-title">
+                      <span data-icon="lock" data-icon-size="14"></span>
+                      <span>SHA-256 audit chain</span>
+                    </span>
+                    <span id="exp-audit-count" class="panel-subtitle mono">0 immutable records</span>
+                  </div>
+                  <button id="btn-exp-verify-chain" class="btn btn-sm" type="button">
+                    <span data-icon="shieldCheck" data-icon-size="14"></span>
+                    <span>Verify chain</span>
+                  </button>
+                </div>
+                <div class="table-scroll exp-audit-scroll">
+                  <table class="data-table compact-table">
+                    <thead>
+                      <tr>
+                        <th>#Seq</th>
+                        <th>Time</th>
+                        <th>Event</th>
+                        <th>Hash</th>
+                        <th>Summary</th>
+                      </tr>
+                    </thead>
+                    <tbody id="exp-audit-tbody">
+                      <tr>
+                        <td colspan="5" class="empty-state">Loading cryptographic audit ledger.</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 3: NEWS WIRE
+             ============================================================== -->
+        <section id="view-news" class="view-panel workspace-view">
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">Symbol sentiment heatmap</span>
+              <span class="panel-subtitle">Click a symbol to filter the news wire</span>
+            </div>
+            <div class="panel-body">
+              <div id="sentiment-heatmap-grid" class="sentiment-heatmap-grid"></div>
+            </div>
+          </div>
+
+          <div class="panel filter-bar">
+            <div class="filter-left">
+              <div class="search-wrap">
+                <span data-icon="search"></span>
+                <input
+                  id="news-search-input"
+                  class="input"
+                  type="text"
+                  placeholder="Search headlines, tickers..."
+                />
+              </div>
+
+              <select id="news-source-select" class="select">
+                <option value="all">All sources</option>
+              </select>
+
+              <div class="filter-pills" role="group" aria-label="News impact filter">
+                <button class="filter-pill active" data-news-filter="all" type="button">All</button>
+                <button class="filter-pill" data-news-filter="high" type="button">High impact</button>
+                <button class="filter-pill" data-news-filter="bullish" type="button">Bullish</button>
+                <button class="filter-pill" data-news-filter="bearish" type="button">Bearish</button>
+              </div>
+
+              <span id="news-symbol-chip-wrap"></span>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span id="news-count-label" class="mono muted" style="font-size:11.5px;">0 headlines</span>
+              <button id="btn-news-refresh" class="btn btn-sm" type="button">
+                <span data-icon="refresh"></span>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div id="news-feed-list" class="news-feed-list"></div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 4: ALPHA SWARM
+             ============================================================== -->
+        <section id="view-swarm" class="view-panel workspace-view">
+          <!-- Editorial Meridian Chronometer Hero Banner -->
+          <div class="swarm-hero-banner">
+            <img
+              src="/static/assets/meridian-studio-hero.jpg"
+              alt="Meridian chronometer desk"
+              class="swarm-hero-img"
+            />
+            <div class="swarm-hero-scrim" aria-hidden="true"></div>
+            <div class="swarm-hero-content">
+              <div class="swarm-hero-eyebrow">
+                <span data-icon="layers"></span>
+                <span>Meridian quantitative alpha desk</span>
+              </div>
+              <h1 class="swarm-hero-title">Multi-agent alpha ensemble</h1>
+              <p class="swarm-hero-desc">
+                Seven orthogonal signal agents continuously score multi-timeframe macro structure, trend regimes,
+                orderbook liquidity, and real-time NLP catalysts under Bayesian EV gating and volatility-scaled risk governance.
+              </p>
+              <div class="swarm-hero-kpis">
+                <div class="swarm-hero-stat">
+                  <span>Engine state</span>
+                  <span id="swarm-engine-state" class="pos">Active</span>
+                </div>
+                <div class="swarm-hero-stat">
+                  <span>Active regimes</span>
+                  <span id="swarm-regime-summary">--</span>
+                </div>
+                <div class="swarm-hero-stat">
+                  <span>Open positions</span>
+                  <span id="swarm-open-pos">0</span>
+                </div>
+                <div class="swarm-hero-stat">
+                  <span>Gross exposure</span>
+                  <span id="swarm-gross-exp">0.0%</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6-Agent Attribution & Weight Calibration -->
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">
+                <span data-icon="sliders"></span>
+                <span>Agent attribution &amp; weights</span>
+              </span>
+              <div style="display:flex;align-items:center;gap:12px;">
+                <span id="weights-total-label" class="mono muted" style="font-size:12px;">Total: 100%</span>
+                <button id="btn-apply-weights" class="btn btn-primary btn-sm" type="button">Apply weights</button>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div id="agent-matrix-grid" class="agent-matrix-grid"></div>
+            </div>
+          </div>
+
+          <!-- Live Risk & Execution Controls -->
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">
+                <span data-icon="shield"></span>
+                <span>Risk &amp; execution parameters</span>
+              </span>
+              <span class="panel-subtitle">Changes apply immediately to autonomous execution</span>
+            </div>
+            <div class="panel-body">
+              <form id="risk-config-form">
+                <div class="risk-form-grid">
+                  <div class="field">
+                    <label for="cfg-entry-threshold">Entry threshold (score)</label>
+                    <input id="cfg-entry-threshold" class="input mono" type="number" step="1" min="5" max="90" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-exit-threshold">Exit threshold (score)</label>
+                    <input id="cfg-exit-threshold" class="input mono" type="number" step="1" min="1" max="80" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-risk-per-trade">Risk per trade (%)</label>
+                    <input id="cfg-risk-per-trade" class="input mono" type="number" step="0.1" min="0.1" max="10" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-max-position">Max position (%)</label>
+                    <input id="cfg-max-position" class="input mono" type="number" step="1" min="1" max="100" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-max-gross">Max gross exposure (%)</label>
+                    <input id="cfg-max-gross" class="input mono" type="number" step="5" min="10" max="200" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-daily-dd">Daily drawdown limit (%)</label>
+                    <input id="cfg-daily-dd" class="input mono" type="number" step="0.5" min="0.5" max="25" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-atr-sl">ATR stop multiplier</label>
+                    <input id="cfg-atr-sl" class="input mono" type="number" step="0.1" min="0.5" max="10" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-atr-tp">ATR take-profit multiplier</label>
+                    <input id="cfg-atr-tp" class="input mono" type="number" step="0.1" min="0.5" max="15" />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-min-ev">Min EV edge (bps)</label>
+                    <input id="cfg-min-ev" class="input mono" type="number" step="1" min="0" max="100" />
+                  </div>
+                </div>
+
+                <div class="form-row-2" style="margin-top:12px;">
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
+                      <strong>Allow shorting</strong>
+                      <span>Permit short entries on negative composite consensus</span>
+                    </span>
+                    <input id="cfg-allow-shorting" class="checkbox-pill" type="checkbox" />
+                  </label>
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
+                      <strong>Trade equities when closed</strong>
+                      <span>Allow simulated paper fills outside regular US market hours</span>
+                    </span>
+                    <input id="cfg-trade-closed" class="checkbox-pill" type="checkbox" />
+                  </label>
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
+                      <strong>MTF confluence filter</strong>
+                      <span>Require higher-timeframe (1h + 15m) bias agreement before entry</span>
+                    </span>
+                    <input id="cfg-mtf-filter" class="checkbox-pill" type="checkbox" />
+                  </label>
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
+                      <strong>Partial take-profit</strong>
+                      <span>Scale out partial size at intermediate target and trail stop</span>
+                    </span>
+                    <input id="cfg-partial-tp" class="checkbox-pill" type="checkbox" />
+                  </label>
+                </div>
+
+                <div class="risk-actions-bar">
+                  <div class="reset-group">
+                    <input
+                      id="reset-capital-input"
+                      class="input mono"
+                      type="number"
+                      min="500"
+                      step="500"
+                      value="5000"
+                      style="width:132px;"
+                      aria-label="Reset initial capital"
+                    />
+                    <button id="btn-reset-account" class="btn btn-sm" type="button">
+                      <span data-icon="refresh"></span>
+                      <span>Reset paper account</span>
+                    </button>
+                  </div>
+                  <button id="btn-save-risk" class="btn btn-primary" type="submit">Save parameters</button>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Live Decision Audit Log -->
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">Decision audit log</span>
+              <span id="decision-log-count" class="mono muted" style="font-size:11.5px;">0 evaluations</span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Symbol</th>
+                    <th>Regime</th>
+                    <th class="right">Composite</th>
+                    <th>Action</th>
+                    <th>Status</th>
+                    <th>Reasoning</th>
+                  </tr>
+                </thead>
+                <tbody id="decision-log-tbody">
+                  <tr>
+                    <td colspan="7" class="empty-state">Awaiting ensemble evaluation stream.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 5: BACKTEST LAB
+             ============================================================== -->
+        <section id="view-backtest" class="view-panel workspace-view">
+          <form id="backtest-form" class="panel bt-params-bar">
+            <div class="field">
+              <label for="bt-symbol">Symbol</label>
+              <select id="bt-symbol" class="select mono"></select>
+            </div>
+            <div class="field">
+              <label for="bt-timeframe">Timeframe</label>
+              <select id="bt-timeframe" class="select mono">
+                <option value="1m">1m</option>
+                <option value="5m">5m</option>
+                <option value="15m" selected>15m</option>
+                <option value="1h">1h</option>
+              </select>
+            </div>
+            <div class="field">
+              <label id="bt-capital-label" for="bt-capital">Initial capital (€)</label>
+              <input id="bt-capital" class="input mono" type="number" min="500" step="500" value="5000" />
+            </div>
+            <div class="field">
+              <label for="bt-threshold">Entry threshold</label>
+              <input id="bt-threshold" class="input mono" type="number" min="5" max="90" step="1" value="32" />
+            </div>
+            <div class="field">
+              <label for="bt-risk">Risk / trade (%)</label>
+              <input id="bt-risk" class="input mono" type="number" min="0.1" max="10" step="0.1" value="1.0" />
+            </div>
+            <div class="field">
+              <label for="bt-fee">Fee (bps)</label>
+              <input id="bt-fee" class="input mono" type="number" min="0" max="50" step="0.5" value="6.0" />
+            </div>
+            <div class="field" style="min-width:96px;">
+              <label for="bt-shorting">Shorting</label>
+              <label class="btn" style="justify-content:space-between;padding:0 10px;font-weight:400;">
+                <span>Enabled</span>
+                <input id="bt-shorting" class="checkbox-pill" type="checkbox" checked />
+              </label>
+            </div>
+            <button id="btn-run-backtest" class="btn btn-primary" type="submit" style="margin-left:auto;">
+              <span data-icon="play"></span>
+              <span>Run backtest</span>
+            </button>
+          </form>
+
+          <!-- Institutional Tear-Sheet KPI Row -->
+          <div class="bt-kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Strategy return</span>
+              <span id="bt-kpi-return" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Buy &amp; hold</span>
+              <span id="bt-kpi-bh" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Alpha</span>
+              <span id="bt-kpi-alpha" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Sharpe ratio</span>
+              <span id="bt-kpi-sharpe" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Sortino ratio</span>
+              <span id="bt-kpi-sortino" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Max drawdown</span>
+              <span id="bt-kpi-maxdd" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Win rate</span>
+              <span id="bt-kpi-winrate" class="kpi-val">--</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Profit factor</span>
+              <span id="bt-kpi-pf" class="kpi-val">--</span>
+            </div>
+          </div>
+
+          <!-- Dual-Series Equity & Drawdown Canvas -->
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">Strategy equity vs Buy &amp; hold benchmark</span>
+              <div style="display:flex;align-items:center;gap:14px;">
+                <span class="legend-item">
+                  <span class="legend-swatch" style="background-color:#D4A853;"></span>
+                  <span style="font-size:11.5px;color:var(--text-secondary);">Meridian strategy</span>
+                </span>
+                <span class="legend-item">
+                  <span class="legend-swatch" style="background-color:#646B78;"></span>
+                  <span style="font-size:11.5px;color:var(--text-secondary);">Buy &amp; hold</span>
+                </span>
+                <span id="bt-meta-strip" class="mono muted" style="font-size:11.5px;">--</span>
+              </div>
+            </div>
+            <div class="panel-body">
+              <div class="bt-canvas-wrap">
+                <canvas id="backtest-canvas"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Regime Breakdown + Trade-by-Trade Table -->
+          <div class="bt-bottom-grid">
+            <div class="panel">
+              <div class="panel-header">
+                <span class="panel-title">Regime breakdown</span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Regime</th>
+                      <th class="right">Trades</th>
+                      <th class="right">Win rate</th>
+                      <th class="right">Net P&amp;L</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bt-regime-tbody">
+                    <tr>
+                      <td colspan="4" class="empty-state">No backtest results yet.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <span class="panel-title">Simulated trades</span>
+                <span id="bt-trades-count" class="mono muted" style="font-size:11.5px;">0 trades</span>
+              </div>
+              <div class="table-scroll" style="max-height:320px;overflow-y:auto;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Side</th>
+                      <th>Action</th>
+                      <th class="right">Entry</th>
+                      <th class="right">Exit</th>
+                      <th class="right">Fee</th>
+                      <th class="right">Net P&amp;L</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody id="bt-trades-tbody">
+                    <tr>
+                      <td colspan="8" class="empty-state">Run a backtest to inspect trade-by-trade execution.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==============================================================
+             VIEW 6: LEDGER
+             ============================================================== -->
+        <section id="view-ledger" class="view-panel workspace-view">
+          <div class="ledger-summary-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Realized P&amp;L</span>
+              <span id="led-realized" class="kpi-val">€0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Total fees</span>
+              <span id="led-fees" class="kpi-val">€0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Closed trades</span>
+              <span id="led-closed" class="kpi-val">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Win rate</span>
+              <span id="led-winrate" class="kpi-val">0.0%</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Avg win</span>
+              <span id="led-avgwin" class="kpi-val">€0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Avg loss</span>
+              <span id="led-avgloss" class="kpi-val">€0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Expectancy</span>
+              <span id="led-expectancy" class="kpi-val">€0.00</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Profit factor</span>
+              <span id="led-pf" class="kpi-val">0.00</span>
+            </div>
+          </div>
+
+          <div class="panel filter-bar">
+            <div class="filter-left">
+              <select id="ledger-symbol-filter" class="select mono">
+                <option value="all">All symbols</option>
+              </select>
+              <select id="ledger-action-filter" class="select">
+                <option value="all">All actions</option>
+                <option value="OPEN">Open</option>
+                <option value="CLOSE">Close</option>
+                <option value="PARTIAL_TP">Partial TP</option>
+                <option value="TAKE_PROFIT">Take profit</option>
+                <option value="STOP_LOSS">Stop loss</option>
+                <option value="TRAILING_STOP">Trailing stop</option>
+                <option value="SIGNAL_EXIT">Signal exit</option>
+                <option value="MANUAL">Manual</option>
+                <option value="KILL_SWITCH">Kill switch</option>
+              </select>
+              <div class="search-wrap">
+                <span data-icon="search"></span>
+                <input id="ledger-search-input" class="input" type="text" placeholder="Filter by rationale..." />
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span id="ledger-row-count" class="mono muted" style="font-size:11.5px;">0 executions</span>
+              <button id="btn-export-csv" class="btn btn-sm" type="button">
+                <span data-icon="download"></span>
+                <span>Export CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <span class="panel-title">Execution ledger</span>
+              <span class="panel-subtitle">Click column headers to sort</span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="sortable" data-sort="timestamp">Time</th>
+                    <th class="sortable" data-sort="symbol">Symbol</th>
+                    <th class="sortable" data-sort="side">Side</th>
+                    <th class="sortable" data-sort="action">Action</th>
+                    <th class="sortable right" data-sort="quantity">Qty</th>
+                    <th class="sortable right" data-sort="entry_price">Entry</th>
+                    <th class="sortable right" data-sort="fill_price">Fill</th>
+                    <th class="sortable right" data-sort="slippage_bps">Slippage</th>
+                    <th class="sortable right" data-sort="fee_usd">Fee</th>
+                    <th class="sortable right" data-sort="realized_pnl">Net P&amp;L</th>
+                    <th class="sortable right" data-sort="hold_seconds">Hold</th>
+                    <th>Rationale</th>
+                  </tr>
+                </thead>
+                <tbody id="ledger-tbody">
+                  <tr>
+                    <td colspan="12" class="empty-state">No paper executions recorded yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Quiet Toast Notification Container -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="/static/js/app.js"></script>
+</body>
+</html>

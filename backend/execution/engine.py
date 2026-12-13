@@ -1,0 +1,1560 @@
+"""Autonomous trading coordinator orchestrating market data, news NLP sentiment,
+multi-agent alpha ensemble, risk management, paper execution, persistence,
+backtesting, and real-time WebSocket state streaming.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from typing import Any
+
+from fastapi import WebSocket
+
+from backend.ai.adaptive_brain import MeridianAIBrain
+from backend.ai.llm_strategist import LLMStrategist
+from backend.ai.memory_graph import TemporalMemoryGraph
+from backend.backtest.engine import BacktestEngine
+from backend.config import DB_PATH, DEFAULT_STRATEGY_WEIGHTS, SYMBOL_MAP, UNIVERSE
+from backend.data.market_feed import MarketFeed
+from backend.data.storage import MeridianStorage
+from backend.execution.broker import PaperBroker
+from backend.execution.risk import RiskManager
+from backend.experiment.tracker import ExperimentTracker
+from backend.models import (
+    AIBrainStatus,
+    BacktestRequest,
+    BacktestResult,
+    BotConfig,
+    Candle,
+    CompositeSignal,
+    DecisionLogEntry,
+    ExperimentStatus,
+    MacroContext,
+    ManualOrderRequest,
+    MarketRegime,
+    OrderBook,
+    PositionSide,
+    RiskState,
+    Timeframe,
+    TradeRecord,
+)
+from backend.news.sentiment_engine import NewsSentimentEngine
+from backend.strategies.ensemble import AlphaEnsemble
+from backend.strategies.indicators import compute_chart_overlays
+
+logger = logging.getLogger("meridian.engine")
+
+
+class TradingEngine:
+    """Central autonomous coordinator for Meridian Quantitative Trading Desk v2.0."""
+
+    TICK_INTERVAL_S = 2.5
+    CANDLE_INTERVAL_S = 20.0
+    NEWS_INTERVAL_S = 45.0
+    MACRO_HTF_INTERVAL_S = 60.0
+    EQUITY_RECORD_INTERVAL_S = 15.0
+    EXPERIMENT_EQUITY_INTERVAL_S = 300.0
+
+    def __init__(
+        self,
+        market_feed: MarketFeed | None = None,
+        news_engine: NewsSentimentEngine | None = None,
+        ensemble: AlphaEnsemble | None = None,
+        risk_manager: RiskManager | None = None,
+        broker: PaperBroker | None = None,
+        storage: MeridianStorage | None = None,
+        backtest_engine: BacktestEngine | None = None,
+        ai_brain: MeridianAIBrain | None = None,
+        llm_strategist: LLMStrategist | None = None,
+        experiment: ExperimentTracker | None = None,
+    ) -> None:
+        self.storage = storage or MeridianStorage(DB_PATH)
+        self.market_feed = market_feed or MarketFeed()
+        self.news_engine = news_engine or NewsSentimentEngine()
+        self.ensemble = ensemble or AlphaEnsemble()
+        self.risk_manager = risk_manager or RiskManager()
+        self.broker = broker or PaperBroker(initial_capital=5000.0, currency="EUR")
+        self.backtest_engine = backtest_engine or BacktestEngine()
+        self.ai_brain = ai_brain or MeridianAIBrain()
+        self.llm_strategist = llm_strategist or LLMStrategist()
+        self.experiment = experiment or ExperimentTracker(self.storage)
+        self.memory_graph = TemporalMemoryGraph(self.storage.db_path)
+
+        self.config: BotConfig = BotConfig()
+        self.signals: dict[str, CompositeSignal] = {}
+        self.decision_log: deque[DecisionLogEntry] = deque(maxlen=120)
+        self._last_skip_log: dict[tuple[str, str], float] = {}
+
+        self.start_time: float = time.time()
+        self._last_equity_record_ts: float = 0.0
+        self._last_experiment_equity_ts: float = 0.0
+        self._running: bool = False
+        self._tasks: list[asyncio.Task[Any]] = []
+        self._state_lock = asyncio.Lock()
+        self._ws_clients: set[WebSocket] = set()
+        self._ws_lock = asyncio.Lock()
+
+        self._load_persisted_state()
+        self.broker.active_experiment_id = self.experiment.experiment_id
+
+    # ------------------------------------------------------------------
+    # Persistence & Lifecycle
+    # ------------------------------------------------------------------
+
+    def _load_persisted_state(self) -> None:
+        """Hydrate config, cash, positions, trades, and equity curve from SQLite."""
+        try:
+            saved_cfg = self.storage.load_kv("bot_config")
+            if isinstance(saved_cfg, dict):
+                merged_weights = dict(DEFAULT_STRATEGY_WEIGHTS)
+                if isinstance(saved_cfg.get("strategy_weights"), dict):
+                    merged_weights.update(saved_cfg["strategy_weights"])
+                saved_cfg = dict(saved_cfg)
+                saved_cfg["strategy_weights"] = merged_weights
+                self.config = BotConfig.model_validate(saved_cfg)
+        except Exception as exc:
+            logger.warning("Failed to load persisted bot_config; using defaults: %s", exc)
+            self.config = BotConfig()
+
+        try:
+            acct = self.storage.load_kv("account_state")
+            if isinstance(acct, dict):
+                self.broker.currency = str(acct.get("currency", self.config.currency)).upper()
+                self.broker.set_fx_rate(float(acct.get("eur_usd_rate", self.broker.eur_usd_rate)))
+                self.broker.initial_capital = float(acct.get("initial_capital", self.config.initial_capital))
+                self.broker.cash = float(acct.get("cash", self.broker.initial_capital))
+                self.broker.peak_nav = float(acct.get("peak_nav", self.broker.initial_capital))
+                self.broker.day_start_nav = float(acct.get("day_start_nav", self.broker.initial_capital))
+                self.broker.day_start_date = str(acct.get("day_start_date", self.broker.day_start_date))
+                self.broker.kill_switch_active = bool(acct.get("kill_switch_active", False))
+                raw_pos_fx = acct.get("position_fx")
+                if isinstance(raw_pos_fx, dict):
+                    self.broker._position_fx = {
+                        str(k): float(v) for k, v in raw_pos_fx.items() if v is not None and float(v) > 0.0
+                    }
+            else:
+                self.broker.currency = self.config.currency.upper()
+                self.broker.initial_capital = self.config.initial_capital
+                self.broker.cash = self.config.initial_capital
+                self.broker.peak_nav = self.config.initial_capital
+                self.broker.day_start_nav = self.config.initial_capital
+
+            trades = self.storage.load_trades(limit=250)
+            self.broker.trades = sorted(trades, key=lambda t: t.timestamp)
+
+            positions = self.storage.load_positions()
+            self.broker.positions = dict(positions)
+
+            # Rebuild entry agent attributions for any open positions from their OPEN trade records
+            for trade in reversed(self.broker.trades):
+                if (
+                    trade.action == "OPEN"
+                    and trade.symbol in self.broker.positions
+                    and trade.symbol not in self.broker._entry_agent_contributions
+                ):
+                    self.broker._entry_agent_contributions[trade.symbol] = dict(trade.agent_contributions)
+
+            eq = self.storage.load_equity_curve(limit=500)
+            self.broker.equity_curve = sorted(eq, key=lambda p: p.timestamp)
+
+            if not self.broker.equity_curve:
+                pt = self.broker.record_equity_point()
+                self.storage.save_equity_point(pt)
+            self._last_equity_record_ts = self.broker.equity_curve[-1].timestamp
+        except Exception as exc:
+            logger.exception("Error loading persisted paper account state: %s", exc)
+
+        try:
+            saved_ai = self.storage.load_kv("ai_brain_state")
+            if isinstance(saved_ai, dict):
+                self.ai_brain.load_state(saved_ai)
+        except Exception as exc:
+            logger.warning("Failed to hydrate ai_brain_state; starting fresh: %s", exc)
+
+    def _persist_account_state(self) -> None:
+        """Persist cash, currency, FX, peak/day NAV, kill switch flag, and open positions to SQLite."""
+        try:
+            self.storage.save_positions(self.broker.positions)
+            self.storage.save_kv(
+                "account_state",
+                {
+                    "currency": self.broker.currency,
+                    "eur_usd_rate": self.broker.eur_usd_rate,
+                    "position_fx": dict(self.broker._position_fx),
+                    "initial_capital": self.broker.initial_capital,
+                    "cash": self.broker.cash,
+                    "peak_nav": self.broker.peak_nav,
+                    "day_start_nav": self.broker.day_start_nav,
+                    "day_start_date": self.broker.day_start_date,
+                    "kill_switch_active": self.broker.kill_switch_active,
+                },
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist account state: %s", exc)
+
+    def _persist_ai_brain(self) -> None:
+        """Persist Bayesian AI Brain posteriors, counters, and theses to SQLite."""
+        try:
+            self.storage.save_kv("ai_brain_state", self.ai_brain.export_state())
+        except Exception as exc:
+            logger.warning("Failed to persist ai_brain_state: %s", exc)
+
+    def _persist_config(self) -> None:
+        try:
+            self.storage.save_kv("bot_config", self.config.model_dump())
+        except Exception as exc:
+            logger.warning("Failed to persist bot_config: %s", exc)
+
+    def _compute_avg_news_sentiment(self) -> float:
+        sentiments = self.news_engine.get_all_sentiments()
+        scores = [s.score for s in sentiments.values() if s.article_count > 0]
+        return (sum(scores) / len(scores)) if scores else 0.0
+
+    def _currency_label(self) -> str:
+        return self.broker.currency or "EUR"
+
+    def _build_trade_open_payload(
+        self,
+        trade: TradeRecord,
+        sig: CompositeSignal | None,
+        macro: MacroContext,
+        source: str,
+    ) -> dict[str, Any]:
+        tick = self.market_feed.get_tick(trade.symbol)
+        headlines = self.news_engine.get_news(symbol=trade.symbol, limit=3)
+        sentiment = self.news_engine.get_symbol_sentiment(trade.symbol)
+        return {
+            "source": source,
+            "trade": trade.model_dump(),
+            "currency": self.broker.currency,
+            "eur_usd_rate": self.broker.eur_usd_rate,
+            "market_tick": tick.model_dump() if tick is not None else None,
+            "signal": {
+                "regime": sig.regime,
+                "composite_score": sig.composite_score,
+                "confidence": sig.confidence,
+                "action": sig.action,
+                "htf_bias": sig.htf_bias,
+                "expected_edge_bps": sig.expected_edge_bps,
+                "ai_verdict": sig.ai_verdict,
+                "ai_thesis": sig.ai_thesis,
+                "atr": sig.atr,
+                "rsi_14": sig.rsi_14,
+                "adx_14": sig.adx_14,
+                "agents": [a.model_dump() for a in sig.agents],
+            }
+            if sig is not None
+            else None,
+            "sentiment": sentiment.model_dump() if sentiment is not None else None,
+            "headlines": [
+                {
+                    "title": h.title,
+                    "source": h.source,
+                    "sentiment_score": h.sentiment_score,
+                    "impact": h.impact,
+                }
+                for h in headlines
+            ],
+            "macro": macro.model_dump(),
+            "nav_after": round(self.broker.get_nav(), 4),
+            "cash_after": round(self.broker.cash, 4),
+        }
+
+    def _build_trade_close_payload(
+        self,
+        trade: TradeRecord,
+        entry_regime: MarketRegime,
+        entry_agent_votes: dict[str, float],
+        macro: MacroContext,
+    ) -> dict[str, Any]:
+        tick = self.market_feed.get_tick(trade.symbol)
+        return {
+            "trade": trade.model_dump(),
+            "currency": self.broker.currency,
+            "eur_usd_rate": self.broker.eur_usd_rate,
+            "entry_regime": entry_regime,
+            "entry_agent_votes": entry_agent_votes,
+            "market_tick": tick.model_dump() if tick is not None else None,
+            "macro": macro.model_dump(),
+            "nav_after": round(self.broker.get_nav(), 4),
+            "cash_after": round(self.broker.cash, 4),
+            "total_realized_pnl": round(self.broker.get_realized_pnl(), 4),
+        }
+
+    async def start(self) -> None:
+        """Initialize live feeds, experiment audit chain, and start 4 autonomous background loops."""
+        if self._running:
+            return
+        self._running = True
+        self.start_time = time.time()
+        logger.info("Starting Meridian TradingEngine v2.0 (All-Seeing Eye)...")
+
+        try:
+            await asyncio.wait_for(self.market_feed.initialize(), timeout=20.0)
+        except Exception as exc:
+            logger.warning("MarketFeed initial preload encountered an issue: %s", exc)
+
+        # Ensure scientific experiment chain & benchmarks are initialized right after market preload
+        try:
+            macro = self.market_feed.get_macro_context()
+            self.broker.set_fx_rate(macro.eur_usd_rate)
+            self.experiment.ensure_initialized(self.config, self.market_feed.get_all_ticks())
+            self.broker.active_experiment_id = self.experiment.experiment_id
+        except Exception as exc:
+            logger.warning("ExperimentTracker initialization encountered an issue: %s", exc)
+
+        try:
+            await asyncio.wait_for(self.news_engine.refresh_news(), timeout=12.0)
+            await asyncio.wait_for(
+                self.market_feed.refresh_macro(self._compute_avg_news_sentiment()),
+                timeout=8.0,
+            )
+        except Exception as exc:
+            logger.warning("NewsSentimentEngine/Macro initial refresh encountered an issue: %s", exc)
+
+        # Perform one immediate evaluation pass so state is populated right at boot
+        try:
+            await self._evaluate_cycle(refresh_remote=False)
+        except Exception as exc:
+            logger.warning("Initial evaluation pass failed: %s", exc)
+
+        self._tasks = [
+            asyncio.create_task(self._tick_loop(), name="meridian_tick_loop"),
+            asyncio.create_task(self._candle_loop(), name="meridian_candle_loop"),
+            asyncio.create_task(self._news_loop(), name="meridian_news_loop"),
+            asyncio.create_task(self._macro_and_htf_loop(), name="meridian_macro_htf_loop"),
+        ]
+        logger.info("Meridian TradingEngine online with %d background loops", len(self._tasks))
+
+    async def stop(self) -> None:
+        """Gracefully cancel background loops, persist state, and close network clients."""
+        self._running = False
+        for task in self._tasks:
+            task.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+        async with self._state_lock:
+            self._persist_account_state()
+            self._persist_ai_brain()
+            self._persist_config()
+
+        for closer in (self.market_feed.close, self.news_engine.close):
+            try:
+                await closer()
+            except Exception as exc:
+                logger.warning("Error closing client: %s", exc)
+        try:
+            self.memory_graph.close()
+        except Exception as exc:
+            logger.warning("Error closing memory_graph: %s", exc)
+
+        logger.info("Meridian TradingEngine stopped cleanly.")
+
+    # ------------------------------------------------------------------
+    # Background Loops
+    # ------------------------------------------------------------------
+
+    async def _tick_loop(self) -> None:
+        while self._running:
+            cycle_start = time.monotonic()
+            try:
+                await self._evaluate_cycle(refresh_remote=True)
+                await self.broadcast_snapshot()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("Error in _tick_loop: %s", exc)
+
+            elapsed = time.monotonic() - cycle_start
+            sleep_for = max(0.25, self.TICK_INTERVAL_S - elapsed)
+            await asyncio.sleep(sleep_for)
+
+    async def _candle_loop(self) -> None:
+        while self._running:
+            await asyncio.sleep(self.CANDLE_INTERVAL_S)
+            try:
+                await self.market_feed.refresh_candles("5m")
+                await self.market_feed.refresh_candles("1m")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Error in _candle_loop: %s", exc)
+
+    async def _news_loop(self) -> None:
+        while self._running:
+            await asyncio.sleep(self.NEWS_INTERVAL_S)
+            try:
+                items = await self.news_engine.refresh_news()
+                for item in (items or [])[:60]:
+                    self.memory_graph.record_news_event(
+                        news_id=item.id,
+                        title=item.title,
+                        source=item.source,
+                        category=item.category,
+                        impact=item.impact,
+                        sentiment_score=item.sentiment_score,
+                        symbols=item.symbols,
+                        published_at=item.published_at,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Error in _news_loop: %s", exc)
+
+    async def _macro_and_htf_loop(self) -> None:
+        """Refresh 15m/1h higher-timeframe candles and live macro context (FX, Fear&Greed, breadth) every 60s."""
+        while self._running:
+            await asyncio.sleep(self.MACRO_HTF_INTERVAL_S)
+            try:
+                await self.market_feed.refresh_higher_timeframes()
+                avg_sent = self._compute_avg_news_sentiment()
+                macro = await self.market_feed.refresh_macro(avg_sent)
+                async with self._state_lock:
+                    self.broker.set_fx_rate(macro.eur_usd_rate)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Error in _macro_and_htf_loop: %s", exc)
+
+    def _append_decision(self, entry: DecisionLogEntry, dedupe_seconds: float = 0.0) -> None:
+        if dedupe_seconds > 0.0 and not entry.executed:
+            key = (entry.symbol, entry.reason)
+            last_ts = self._last_skip_log.get(key, 0.0)
+            if entry.timestamp - last_ts < dedupe_seconds:
+                return
+            self._last_skip_log[key] = entry.timestamp
+        self.decision_log.appendleft(entry)
+
+    async def _evaluate_cycle(self, refresh_remote: bool = True) -> None:
+        """Fetch ticks/books, evaluate all 7 AI-gated alpha agents, manage exits, learn online, and run autonomous entries."""
+        if refresh_remote:
+            ticks = await self.market_feed.refresh_ticks_and_books()
+        else:
+            ticks = self.market_feed.get_all_ticks()
+
+        orderbooks: dict[str, OrderBook] = {}
+        for spec in UNIVERSE:
+            ob = self.market_feed.get_orderbook(spec.symbol)
+            if ob is not None:
+                orderbooks[spec.symbol] = ob
+
+        btc_candles = self.market_feed.get_cached_candles("BTC-USD", "5m")
+        macro = self.market_feed.get_macro_context()
+        now = time.time()
+        llm_pending: list[tuple[str, PositionSide, CompositeSignal, float]] = []
+        trades_this_cycle: list[TradeRecord] = []
+
+        async with self._state_lock:
+            self.broker.set_fx_rate(macro.eur_usd_rate)
+            self.broker.maybe_roll_day(now)
+
+            # Snapshot open position attribution metadata BEFORE exits mutate/delete positions
+            open_pos_meta: dict[str, tuple[MarketRegime, dict[str, float]]] = {
+                sym: (pos.entry_regime, dict(pos.entry_agent_votes))
+                for sym, pos in self.broker.positions.items()
+            }
+
+            # 1. Evaluate 7-agent AI-gated alpha ensemble across universe
+            for spec in UNIVERSE:
+                sym = spec.symbol
+                tick = ticks.get(sym) or self.market_feed.get_tick(sym)
+                candles = self.market_feed.get_cached_candles(sym, "5m")
+                if not candles or tick is None or tick.price <= 0.0:
+                    continue
+                ob = orderbooks.get(sym)
+                sentiment = self.news_engine.get_symbol_sentiment(sym)
+                candles_15m = self.market_feed.get_cached_candles(sym, "15m")
+                candles_1h = self.market_feed.get_cached_candles(sym, "1h")
+                try:
+                    sig = self.ensemble.evaluate(
+                        symbol=sym,
+                        candles=candles,
+                        tick=tick,
+                        orderbook=ob,
+                        sentiment=sentiment,
+                        btc_candles=btc_candles if sym != "BTC-USD" else None,
+                        config=self.config,
+                        candles_15m=candles_15m or None,
+                        candles_1h=candles_1h or None,
+                        macro_context=macro,
+                        ai_brain=self.ai_brain,
+                        record_ai_stats=True,
+                    )
+                    self.signals[sym] = sig
+                except Exception as exc:
+                    logger.warning("Ensemble evaluation failed for %s: %s", sym, exc)
+
+            # 2. Update marks, execute asymmetric PARTIAL_TP, ratchet trailing stops, and check exits
+            exit_trades = self.broker.update_marks_and_check_exits(
+                ticks=ticks,
+                orderbooks=orderbooks,
+                signals=self.signals,
+                config=self.config,
+                now=now,
+            )
+            ai_learned = False
+            ccy = self._currency_label()
+            for tr in exit_trades:
+                self.storage.save_trade(tr)
+                trades_this_cycle.append(tr)
+                sig = self.signals.get(tr.symbol)
+                entry_regime, entry_votes = open_pos_meta.get(
+                    tr.symbol,
+                    (sig.regime if sig else "MEAN_REVERTING", {}),
+                )
+                if entry_votes:
+                    self.ai_brain.record_trade_outcome(
+                        regime=entry_regime,
+                        agent_votes=entry_votes,
+                        side=tr.side,
+                        realized_pnl_pct=tr.realized_pnl_pct,
+                    )
+                    ai_learned = True
+                try:
+                    self.experiment.append_event(
+                        "TRADE_CLOSED",
+                        self._build_trade_close_payload(tr, entry_regime, entry_votes, macro),
+                    )
+                except Exception as exc:
+                    logger.warning("Failed appending TRADE_CLOSED audit event: %s", exc)
+                try:
+                    sym_news = self.news_engine.get_news(symbol=tr.symbol, limit=4)
+                    cats = sorted({n.category for n in sym_news if n.impact != "LOW"})
+                    self.memory_graph.record_trade_episode(
+                        trade_id=tr.id,
+                        symbol=tr.symbol,
+                        side=tr.side,
+                        regime=entry_regime,
+                        realized_pnl=tr.realized_pnl,
+                        realized_pnl_pct=tr.realized_pnl_pct,
+                        hold_seconds=tr.hold_seconds,
+                        action=tr.action,
+                        fear_greed_value=macro.fear_greed_value,
+                        agent_votes=entry_votes or tr.agent_contributions,
+                        catalysts=cats,
+                        rationale=tr.rationale,
+                        timestamp=tr.timestamp,
+                    )
+                except Exception as exc:
+                    logger.warning("Failed recording trade episode in memory_graph: %s", exc)
+
+                self._append_decision(
+                    DecisionLogEntry(
+                        timestamp=now,
+                        symbol=tr.symbol,
+                        regime=sig.regime if sig else entry_regime,
+                        composite_score=sig.composite_score if sig else 0.0,
+                        action=sig.action if sig else "HOLD",
+                        executed=True,
+                        reason=f"{tr.action}: closed {tr.side} ({tr.realized_pnl:+.2f} {ccy})",
+                        ai_verdict=sig.ai_verdict if sig else "HOLD",
+                        expected_edge_bps=sig.expected_edge_bps if sig else 0.0,
+                    )
+                )
+
+            if ai_learned:
+                self._persist_ai_brain()
+
+            # 3. Evaluate portfolio risk state
+            risk_state = self._current_risk_state_unlocked()
+
+            # 4. Autonomous entry evaluation (sorted by highest conviction score first)
+            if self.config.autonomous_enabled and not risk_state.kill_switch_active:
+                candidates = sorted(
+                    self.signals.items(),
+                    key=lambda kv: abs(kv[1].composite_score),
+                    reverse=True,
+                )
+                for sym, sig in candidates:
+                    spec = SYMBOL_MAP.get(sym)
+                    if spec is None:
+                        continue
+                    tick = ticks.get(sym) or self.market_feed.get_tick(sym)
+                    if tick is None or tick.price <= 0.0:
+                        continue
+
+                    # Respect equity market hours unless explicitly overridden
+                    if not tick.market_open and not (
+                        spec.asset_class == "equity" and self.config.trade_equities_when_closed
+                    ):
+                        continue
+
+                    side: PositionSide | None = None
+                    if (
+                        sig.composite_score >= self.config.entry_threshold
+                        and sig.action in ("BUY", "STRONG_BUY")
+                    ):
+                        side = "LONG"
+                    elif (
+                        sig.composite_score <= -self.config.entry_threshold
+                        and sig.action in ("SELL", "STRONG_SELL")
+                    ):
+                        if not self.config.allow_shorting:
+                            self._append_decision(
+                                DecisionLogEntry(
+                                    timestamp=now,
+                                    symbol=sym,
+                                    regime=sig.regime,
+                                    composite_score=sig.composite_score,
+                                    action=sig.action,
+                                    executed=False,
+                                    reason="Shorting disabled in config",
+                                    ai_verdict=sig.ai_verdict,
+                                    expected_edge_bps=sig.expected_edge_bps,
+                                ),
+                                dedupe_seconds=30.0,
+                            )
+                            continue
+                        side = "SHORT"
+
+                    if side is None:
+                        continue
+
+                    # Strict Meridian AI Brain gate: ONLY allow entry when ai_verdict == "APPROVE"
+                    if sig.ai_verdict != "APPROVE":
+                        self._append_decision(
+                            DecisionLogEntry(
+                                timestamp=now,
+                                symbol=sym,
+                                regime=sig.regime,
+                                composite_score=sig.composite_score,
+                                action=sig.action,
+                                executed=False,
+                                reason=sig.ai_thesis or f"AI Brain vetoed ({sig.ai_verdict})",
+                                ai_verdict=sig.ai_verdict,
+                                expected_edge_bps=sig.expected_edge_bps,
+                            ),
+                            dedupe_seconds=20.0,
+                        )
+                        continue
+
+                    if sym in self.broker.positions:
+                        continue
+
+                    if self.broker.is_in_cooldown(sym, now):
+                        self._append_decision(
+                            DecisionLogEntry(
+                                timestamp=now,
+                                symbol=sym,
+                                regime=sig.regime,
+                                composite_score=sig.composite_score,
+                                action=sig.action,
+                                executed=False,
+                                reason="Post-trade cooldown active",
+                                ai_verdict=sig.ai_verdict,
+                                expected_edge_bps=sig.expected_edge_bps,
+                            ),
+                            dedupe_seconds=15.0,
+                        )
+                        continue
+
+                    entry_ref = (
+                        tick.ask
+                        if (side == "LONG" and tick.ask > 0.0)
+                        else (tick.bid if (side == "SHORT" and tick.bid > 0.0) else tick.price)
+                    )
+
+                    # Defer to optional LLM Strategist overlay outside the state lock
+                    if self.llm_strategist.is_active:
+                        llm_pending.append((sym, side, sig, entry_ref))
+                        continue
+
+                    trade = self._execute_autonomous_entry_unlocked(
+                        sym=sym,
+                        side=side,
+                        sig=sig,
+                        entry_ref=entry_ref,
+                        orderbook=orderbooks.get(sym),
+                        macro=macro,
+                        now=now,
+                    )
+                    if trade is not None:
+                        trades_this_cycle.append(trade)
+
+        # 4b. Optional LLM Strategist qualitative review (executed outside _state_lock)
+        if llm_pending:
+            for sym, side, sig, entry_ref in llm_pending:
+                headlines = self.news_engine.get_news(symbol=sym, limit=6)
+                graph_mem = self.memory_graph.retrieve_context(
+                    symbol=sym,
+                    regime=sig.regime,
+                    side=side,
+                    fear_greed_value=macro.fear_greed_value,
+                )
+                approved, thesis = await self.llm_strategist.review_candidate(
+                    sig,
+                    headlines,
+                    macro,
+                    graph_context=graph_mem["prompt_context"],
+                )
+                async with self._state_lock:
+                    if not approved:
+                        sig.ai_verdict = "VETO_LLM"
+                        sig.ai_thesis = thesis
+                        self.ai_brain.record_llm_veto(
+                            symbol=sym,
+                            thesis=thesis,
+                            expected_edge_bps=sig.expected_edge_bps,
+                            action=sig.action,
+                            regime=sig.regime,
+                            composite_score=sig.composite_score,
+                            htf_bias=sig.htf_bias,
+                            timestamp=now,
+                        )
+                        self._persist_ai_brain()
+                        self._append_decision(
+                            DecisionLogEntry(
+                                timestamp=now,
+                                symbol=sym,
+                                regime=sig.regime,
+                                composite_score=sig.composite_score,
+                                action=sig.action,
+                                executed=False,
+                                reason=thesis,
+                                ai_verdict="VETO_LLM",
+                                expected_edge_bps=sig.expected_edge_bps,
+                            ),
+                            dedupe_seconds=20.0,
+                        )
+                        logger.info("LLM Strategist vetoed %s %s: %s", sym, side, thesis)
+                        continue
+
+                    if thesis:
+                        sig.ai_thesis = thesis
+
+                    if self.broker.kill_switch_active or not self.config.autonomous_enabled:
+                        continue
+                    if sym in self.broker.positions:
+                        continue
+
+                    trade = self._execute_autonomous_entry_unlocked(
+                        sym=sym,
+                        side=side,
+                        sig=sig,
+                        entry_ref=entry_ref,
+                        orderbook=orderbooks.get(sym),
+                        macro=macro,
+                        now=now,
+                    )
+                    if trade is not None:
+                        trades_this_cycle.append(trade)
+
+        # 5. Record equity curve point every ~15s (or on any trade), persist state, and log ~5m experiment snapshot
+        async with self._state_lock:
+            should_record_equity = bool(trades_this_cycle) or (
+                now - self._last_equity_record_ts >= self.EQUITY_RECORD_INTERVAL_S
+            )
+            if should_record_equity:
+                pt = self.broker.record_equity_point(now)
+                self.storage.save_equity_point(pt)
+                self._last_equity_record_ts = now
+                self._persist_account_state()
+            elif self.broker.positions:
+                self._persist_account_state()
+
+            if now - self._last_experiment_equity_ts >= self.EXPERIMENT_EQUITY_INTERVAL_S:
+                try:
+                    metrics = self.broker.get_metrics()
+                    risk_snap = self._current_risk_state_unlocked()
+                    self.experiment.append_event(
+                        "EQUITY_SNAPSHOT",
+                        {
+                            "currency": self.broker.currency,
+                            "eur_usd_rate": self.broker.eur_usd_rate,
+                            "nav": metrics.nav,
+                            "cash": metrics.cash,
+                            "unrealized_pnl": metrics.unrealized_pnl,
+                            "realized_pnl": metrics.realized_pnl,
+                            "total_return_pct": metrics.total_return_pct,
+                            "drawdown_pct": risk_snap.current_drawdown_pct,
+                            "open_positions_count": risk_snap.open_positions_count,
+                            "macro": macro.model_dump(),
+                        },
+                    )
+                    self._last_experiment_equity_ts = now
+                except Exception as exc:
+                    logger.warning("Failed appending EQUITY_SNAPSHOT audit event: %s", exc)
+
+    def _execute_autonomous_entry_unlocked(
+        self,
+        sym: str,
+        side: PositionSide,
+        sig: CompositeSignal,
+        entry_ref: float,
+        orderbook: OrderBook | None,
+        macro: MacroContext,
+        now: float,
+    ) -> TradeRecord | None:
+        """Size, risk-check, execute, persist, and audit-log an approved autonomous trade (caller holds _state_lock)."""
+        spec = SYMBOL_MAP[sym]
+        nav = self.broker.get_nav()
+        gross_exp = self.broker.get_gross_exposure()
+        fx_rate = self.broker._effective_fx()
+
+        raw_qty = self.risk_manager.compute_position_size(
+            nav=nav,
+            cash=self.broker.cash,
+            entry_price=entry_ref,
+            stop_loss=sig.stop_loss,
+            signal_confidence=sig.confidence,
+            current_gross_exposure=gross_exp,
+            config=self.config,
+            fx_rate=fx_rate,
+        )
+        qty = round(raw_qty, spec.qty_decimals)
+        notional_acct = (qty * entry_ref) / fx_rate if fx_rate > 0.0 else qty * entry_ref
+
+        risk_state = self._current_risk_state_unlocked()
+        allowed, reason = self.risk_manager.can_open_position(
+            symbol=sym,
+            notional=notional_acct,
+            risk_state=risk_state,
+            positions=self.broker.positions,
+            config=self.config,
+            nav=nav,
+        )
+        if not allowed:
+            self._append_decision(
+                DecisionLogEntry(
+                    timestamp=now,
+                    symbol=sym,
+                    regime=sig.regime,
+                    composite_score=sig.composite_score,
+                    action=sig.action,
+                    executed=False,
+                    reason=reason,
+                    ai_verdict="VETO_RISK",
+                    expected_edge_bps=sig.expected_edge_bps,
+                ),
+                dedupe_seconds=15.0,
+            )
+            return None
+
+        agent_contribs = {v.agent_name: v.weighted_contribution for v in sig.agents}
+        agent_votes = {v.agent_name: v.score for v in sig.agents}
+        trade = self.broker.open_position(
+            symbol=sym,
+            side=side,
+            quantity=qty,
+            ref_price=entry_ref,
+            stop_loss=sig.stop_loss,
+            take_profit=sig.take_profit,
+            config=self.config,
+            orderbook=orderbook,
+            strategy_source="meridian_ai_ensemble",
+            entry_score=sig.composite_score,
+            rationale=sig.ai_thesis or sig.rationale or f"Autonomous {side} entry ({sig.composite_score:+.1f})",
+            agent_contributions=agent_contribs,
+            atr=sig.atr,
+            now=now,
+            entry_regime=sig.regime,
+            entry_agent_votes=agent_votes,
+            experiment_id=self.experiment.experiment_id,
+        )
+        if trade is None:
+            return None
+
+        self.storage.save_trade(trade)
+        try:
+            self.experiment.append_event(
+                "TRADE_OPENED",
+                self._build_trade_open_payload(trade, sig, macro, source="autonomous"),
+            )
+        except Exception as exc:
+            logger.warning("Failed appending TRADE_OPENED audit event: %s", exc)
+
+        self._append_decision(
+            DecisionLogEntry(
+                timestamp=now,
+                symbol=sym,
+                regime=sig.regime,
+                composite_score=sig.composite_score,
+                action=sig.action,
+                executed=True,
+                reason=f"Opened {side} {qty} @ {trade.fill_price:.{spec.price_decimals}f}",
+                ai_verdict=sig.ai_verdict,
+                expected_edge_bps=sig.expected_edge_bps,
+            )
+        )
+        return trade
+
+    def _current_risk_state_unlocked(self) -> RiskState:
+        return self.risk_manager.evaluate_risk_state(
+            nav=self.broker.get_nav(),
+            day_start_nav=self.broker.day_start_nav,
+            peak_nav=self.broker.peak_nav,
+            positions=self.broker.positions,
+            kill_switch_active=self.broker.kill_switch_active,
+            config=self.config,
+            historical_max_drawdown_pct=self.broker.get_max_drawdown_pct(),
+        )
+
+    # ------------------------------------------------------------------
+    # WebSocket Streaming
+    # ------------------------------------------------------------------
+
+    async def register_ws(self, ws: WebSocket) -> None:
+        async with self._ws_lock:
+            self._ws_clients.add(ws)
+
+    async def unregister_ws(self, ws: WebSocket) -> None:
+        async with self._ws_lock:
+            self._ws_clients.discard(ws)
+
+    async def broadcast_snapshot(self) -> None:
+        async with self._ws_lock:
+            clients = list(self._ws_clients)
+        if not clients:
+            return
+
+        payload = await self.get_snapshot()
+        dead: list[WebSocket] = []
+
+        async def _send_one(ws: WebSocket) -> None:
+            try:
+                await asyncio.wait_for(ws.send_json(payload), timeout=3.0)
+            except Exception:
+                dead.append(ws)
+
+        await asyncio.gather(*(_send_one(ws) for ws in clients), return_exceptions=True)
+
+        if dead:
+            async with self._ws_lock:
+                for ws in dead:
+                    self._ws_clients.discard(ws)
+
+    # ------------------------------------------------------------------
+    # Public Query & Control APIs (used by FastAPI endpoints)
+    # ------------------------------------------------------------------
+
+    async def get_snapshot(self) -> dict[str, Any]:
+        """Build the full real-time state snapshot including v2.0 macro, AI brain, and experiment status."""
+        now = time.time()
+        ticks = self.market_feed.get_all_ticks()
+        sentiments = self.news_engine.get_all_sentiments()
+        recent_news = self.news_engine.get_news(symbol=None, limit=40)
+        macro = self.market_feed.get_macro_context()
+
+        async with self._state_lock:
+            metrics = self.broker.get_metrics()
+            risk = self._current_risk_state_unlocked()
+            positions = [p.model_dump() for p in self.broker.positions.values()]
+            recent_trades = [
+                t.model_dump()
+                for t in sorted(self.broker.trades, key=lambda x: x.timestamp, reverse=True)[:100]
+            ]
+            equity_curve = [pt.model_dump() for pt in self.broker.equity_curve[-300:]]
+            decision_log = [d.model_dump() for d in list(self.decision_log)[:80]]
+            signals_dump = {sym: sig.model_dump() for sym, sig in self.signals.items()}
+            agent_stats = self.broker.get_agent_stats(self.signals)
+            config_dump = self.config.model_dump()
+            ai_status = self.ai_brain.get_status(
+                llm_provider=self.llm_strategist.provider_name,
+                llm_active=self.llm_strategist.is_active,
+            )
+            exp_status = self.experiment.get_status(metrics=metrics, ticks=ticks, risk=risk)
+
+        return {
+            "type": "state_snapshot",
+            "timestamp": now,
+            "server_uptime_s": round(max(0.0, now - self.start_time), 2),
+            "avg_latency_ms": round(self.market_feed.get_avg_latency_ms(), 2),
+            "config": config_dump,
+            "metrics": metrics.model_dump(),
+            "risk": risk.model_dump(),
+            "macro": macro.model_dump(),
+            "ai_brain": ai_status.model_dump(),
+            "experiment": exp_status.model_dump(),
+            "memory_graph": self.memory_graph.get_stats(),
+            "ticks": {sym: t.model_dump() for sym, t in ticks.items()},
+            "orderbooks": {
+                sym: ob.model_dump()
+                for sym, ob in list(self.market_feed.orderbooks.items())
+            },
+            "signals": signals_dump,
+            "sentiments": {sym: s.model_dump() for sym, s in sentiments.items()},
+            "positions": positions,
+            "recent_trades": recent_trades,
+            "equity_curve": equity_curve,
+            "recent_news": [n.model_dump() for n in recent_news],
+            "decision_log": decision_log,
+            "agent_stats": agent_stats,
+        }
+
+    async def get_candles_with_indicators(
+        self,
+        symbol: str,
+        timeframe: Timeframe = "5m",
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Return OHLCV candles along with aligned EMA(9/21/55), VWAP, and Bollinger Bands."""
+        if symbol not in SYMBOL_MAP:
+            raise ValueError(f"Unknown symbol: {symbol}")
+
+        limit = max(10, min(500, int(limit)))
+        fetch_limit = max(limit + 60, 240)
+
+        candles: list[Candle] = []
+        if timeframe in ("1m", "5m"):
+            cached = self.market_feed.get_cached_candles(symbol, timeframe)
+            if len(cached) >= min(limit, 60):
+                candles = cached
+        if not candles:
+            candles = await self.market_feed.fetch_candles(symbol, timeframe=timeframe, limit=fetch_limit)
+
+        if not candles:
+            return {
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "candles": [],
+                "indicators": {
+                    "ema_9": [],
+                    "ema_21": [],
+                    "ema_55": [],
+                    "vwap": [],
+                    "bb_upper": [],
+                    "bb_lower": [],
+                },
+            }
+
+        overlays = compute_chart_overlays(candles)
+        sliced_candles = candles[-limit:]
+
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "candles": [c.model_dump() for c in sliced_candles],
+            "indicators": {
+                key: values[-limit:] for key, values in overlays.items()
+            },
+        }
+
+    def get_orderbook(self, symbol: str) -> OrderBook | None:
+        if symbol not in SYMBOL_MAP:
+            raise ValueError(f"Unknown symbol: {symbol}")
+        return self.market_feed.get_orderbook(symbol)
+
+    def get_news(self, symbol: str | None = None, limit: int = 80) -> dict[str, Any]:
+        items = self.news_engine.get_news(symbol=symbol, limit=limit)
+        sentiments = self.news_engine.get_all_sentiments()
+        return {
+            "items": [n.model_dump() for n in items],
+            "sentiments": {sym: s.model_dump() for sym, s in sentiments.items()},
+        }
+
+    async def get_trades(self, limit: int = 250) -> list[TradeRecord]:
+        async with self._state_lock:
+            return sorted(self.broker.trades, key=lambda t: t.timestamp, reverse=True)[:limit]
+
+    async def place_manual_order(self, req: ManualOrderRequest) -> dict[str, Any]:
+        """Execute a discretionary manual market order (or close an opposite open position)."""
+        if req.symbol not in SYMBOL_MAP:
+            raise ValueError(f"Unknown symbol: {req.symbol}")
+
+        spec = SYMBOL_MAP[req.symbol]
+        tick = self.market_feed.get_tick(req.symbol)
+        ob = self.market_feed.get_orderbook(req.symbol)
+
+        if tick is None or tick.price <= 0.0:
+            await self.market_feed.refresh_ticks_and_books()
+            tick = self.market_feed.get_tick(req.symbol)
+            ob = self.market_feed.get_orderbook(req.symbol)
+
+        if tick is None or tick.price <= 0.0:
+            raise ValueError(f"No live market price available for {req.symbol}")
+
+        now = time.time()
+        macro = self.market_feed.get_macro_context()
+        async with self._state_lock:
+            self.broker.set_fx_rate(macro.eur_usd_rate)
+            if self.broker.kill_switch_active:
+                raise ValueError("Kill switch is active — deactivate kill switch before placing orders")
+
+            existing = self.broker.positions.get(req.symbol)
+            target_side: PositionSide = "LONG" if req.side == "BUY" else "SHORT"
+            ccy = self._currency_label()
+
+            # If opposite position exists, manual order closes it cleanly
+            if existing is not None:
+                if existing.side != target_side:
+                    entry_regime = existing.entry_regime
+                    entry_votes = dict(existing.entry_agent_votes)
+                    trade = self.broker.close_position(
+                        symbol=req.symbol,
+                        ref_price=tick.price,
+                        action="MANUAL",
+                        config=self.config,
+                        orderbook=ob,
+                        rationale=f"Manual {req.side} order closed {existing.side} {req.symbol}",
+                        now=now,
+                        experiment_id=self.experiment.experiment_id,
+                    )
+                    if trade is None:
+                        raise ValueError(f"Failed to close existing position for {req.symbol}")
+                    self.storage.save_trade(trade)
+                    if entry_votes:
+                        self.ai_brain.record_trade_outcome(
+                            regime=entry_regime,
+                            agent_votes=entry_votes,
+                            side=trade.side,
+                            realized_pnl_pct=trade.realized_pnl_pct,
+                        )
+                        self._persist_ai_brain()
+                    try:
+                        self.experiment.append_event(
+                            "TRADE_CLOSED",
+                            self._build_trade_close_payload(trade, entry_regime, entry_votes, macro),
+                        )
+                    except Exception as exc:
+                        logger.warning("Failed appending manual TRADE_CLOSED audit event: %s", exc)
+
+                    pt = self.broker.record_equity_point(now)
+                    self.storage.save_equity_point(pt)
+                    self._last_equity_record_ts = now
+                    self._persist_account_state()
+                    sig = self.signals.get(req.symbol)
+                    self._append_decision(
+                        DecisionLogEntry(
+                            timestamp=now,
+                            symbol=req.symbol,
+                            regime=sig.regime if sig else entry_regime,
+                            composite_score=sig.composite_score if sig else 0.0,
+                            action=sig.action if sig else "HOLD",
+                            executed=True,
+                            reason=f"Manual close {existing.side} ({trade.realized_pnl:+.2f} {ccy})",
+                        )
+                    )
+                    result = {
+                        "ok": True,
+                        "trade": trade.model_dump(),
+                        "message": f"Closed existing {existing.side} {req.symbol} @ {trade.fill_price:.{spec.price_decimals}f}",
+                    }
+                else:
+                    raise ValueError(f"Already holding {existing.side} position in {req.symbol}; close it first")
+            else:
+                ref_price = (
+                    tick.ask
+                    if (req.side == "BUY" and tick.ask > 0.0)
+                    else (tick.bid if (req.side == "SELL" and tick.bid > 0.0) else tick.price)
+                )
+                fx_rate = self.broker._effective_fx()
+                if req.quantity is not None and req.quantity > 0.0:
+                    qty = float(req.quantity)
+                elif req.notional_usd is not None and req.notional_usd > 0.0:
+                    # notional_usd represents account currency notional (EUR when currency=EUR)
+                    qty = (float(req.notional_usd) * fx_rate) / ref_price
+                else:
+                    default_notional_acct = min(self.broker.get_nav() * 0.10, self.broker.cash * 0.5)
+                    qty = (default_notional_acct * fx_rate) / ref_price
+
+                qty = round(qty, max(spec.qty_decimals, 4))
+                notional_acct = (qty * ref_price) / fx_rate if fx_rate > 0.0 else qty * ref_price
+                risk_state = self._current_risk_state_unlocked()
+                allowed, reason = self.risk_manager.can_open_position(
+                    symbol=req.symbol,
+                    notional=notional_acct,
+                    risk_state=risk_state,
+                    positions=self.broker.positions,
+                    config=self.config,
+                    nav=self.broker.get_nav(),
+                )
+                if not allowed:
+                    raise ValueError(reason)
+
+                sl_pct = (req.stop_loss_pct if req.stop_loss_pct is not None else 1.8) / 100.0
+                tp_pct = (req.take_profit_pct if req.take_profit_pct is not None else 3.6) / 100.0
+                if target_side == "LONG":
+                    stop_loss = ref_price * (1.0 - sl_pct)
+                    take_profit = ref_price * (1.0 + tp_pct)
+                else:
+                    stop_loss = ref_price * (1.0 + sl_pct)
+                    take_profit = ref_price * (1.0 - tp_pct)
+
+                sig = self.signals.get(req.symbol)
+                trade = self.broker.open_position(
+                    symbol=req.symbol,
+                    side=target_side,
+                    quantity=qty,
+                    ref_price=ref_price,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                    config=self.config,
+                    orderbook=ob,
+                    strategy_source="manual",
+                    entry_score=sig.composite_score if sig else 0.0,
+                    rationale=f"Manual {req.side} {qty} {req.symbol}",
+                    atr=sig.atr if sig else 0.0,
+                    now=now,
+                    entry_regime=sig.regime if sig else "MEAN_REVERTING",
+                    entry_agent_votes={v.agent_name: v.score for v in sig.agents} if sig else {},
+                    experiment_id=self.experiment.experiment_id,
+                )
+                if trade is None:
+                    raise ValueError("Insufficient cash collateral to execute manual order")
+
+                self.storage.save_trade(trade)
+                try:
+                    self.experiment.append_event(
+                        "TRADE_OPENED",
+                        self._build_trade_open_payload(trade, sig, macro, source="manual"),
+                    )
+                except Exception as exc:
+                    logger.warning("Failed appending manual TRADE_OPENED audit event: %s", exc)
+
+                pt = self.broker.record_equity_point(now)
+                self.storage.save_equity_point(pt)
+                self._last_equity_record_ts = now
+                self._persist_account_state()
+                self._append_decision(
+                    DecisionLogEntry(
+                        timestamp=now,
+                        symbol=req.symbol,
+                        regime=sig.regime if sig else "MEAN_REVERTING",
+                        composite_score=sig.composite_score if sig else 0.0,
+                        action=sig.action if sig else "HOLD",
+                        executed=True,
+                        reason=f"Manual {target_side} {qty} @ {trade.fill_price:.{spec.price_decimals}f}",
+                    )
+                )
+                result = {
+                    "ok": True,
+                    "trade": trade.model_dump(),
+                    "message": f"Opened manual {target_side} {qty} {req.symbol} @ {trade.fill_price:.{spec.price_decimals}f}",
+                }
+
+        await self.broadcast_snapshot()
+        return result
+
+    async def close_position_manual(self, symbol: str) -> dict[str, Any]:
+        """Manually liquidate a single open position."""
+        now = time.time()
+        tick = self.market_feed.get_tick(symbol)
+        ob = self.market_feed.get_orderbook(symbol)
+        macro = self.market_feed.get_macro_context()
+
+        async with self._state_lock:
+            pos = self.broker.positions.get(symbol)
+            if pos is None:
+                raise ValueError(f"No open position for {symbol}")
+
+            entry_regime = pos.entry_regime
+            entry_votes = dict(pos.entry_agent_votes)
+            ref_price = (
+                tick.price
+                if (tick is not None and tick.price > 0.0)
+                else (ob.mid_price if (ob is not None and ob.mid_price > 0.0) else pos.current_price)
+            )
+            trade = self.broker.close_position(
+                symbol=symbol,
+                ref_price=ref_price,
+                action="MANUAL",
+                config=self.config,
+                orderbook=ob,
+                rationale=f"Manual close of {pos.side} {symbol}",
+                now=now,
+                experiment_id=self.experiment.experiment_id,
+            )
+            if trade is None:
+                raise ValueError(f"Unable to close position for {symbol}")
+
+            self.storage.save_trade(trade)
+            if entry_votes:
+                self.ai_brain.record_trade_outcome(
+                    regime=entry_regime,
+                    agent_votes=entry_votes,
+                    side=trade.side,
+                    realized_pnl_pct=trade.realized_pnl_pct,
+                )
+                self._persist_ai_brain()
+            try:
+                self.experiment.append_event(
+                    "TRADE_CLOSED",
+                    self._build_trade_close_payload(trade, entry_regime, entry_votes, macro),
+                )
+            except Exception as exc:
+                logger.warning("Failed appending manual TRADE_CLOSED audit event: %s", exc)
+
+            pt = self.broker.record_equity_point(now)
+            self.storage.save_equity_point(pt)
+            self._last_equity_record_ts = now
+            self._persist_account_state()
+
+            sig = self.signals.get(symbol)
+            ccy = self._currency_label()
+            self._append_decision(
+                DecisionLogEntry(
+                    timestamp=now,
+                    symbol=symbol,
+                    regime=sig.regime if sig else entry_regime,
+                    composite_score=sig.composite_score if sig else 0.0,
+                    action=sig.action if sig else "HOLD",
+                    executed=True,
+                    reason=f"Manual close {pos.side} ({trade.realized_pnl:+.2f} {ccy})",
+                )
+            )
+            result = {"ok": True, "trade": trade.model_dump()}
+
+        await self.broadcast_snapshot()
+        return result
+
+    async def toggle_autonomous(self, enabled: bool) -> dict[str, Any]:
+        """Enable or pause autonomous execution loop."""
+        async with self._state_lock:
+            self.config.autonomous_enabled = bool(enabled)
+            self._persist_config()
+            cfg_dump = self.config.model_dump()
+
+        await self.broadcast_snapshot()
+        return {"ok": True, "config": cfg_dump}
+
+    async def set_kill_switch(self, activate: bool) -> dict[str, Any]:
+        """Activate emergency kill switch (halts bot & flattens all positions) or release it."""
+        now = time.time()
+        ticks = self.market_feed.get_all_ticks()
+        macro = self.market_feed.get_macro_context()
+        orderbooks = {
+            sym: ob
+            for sym in SYMBOL_MAP
+            if (ob := self.market_feed.get_orderbook(sym)) is not None
+        }
+
+        async with self._state_lock:
+            self.broker.kill_switch_active = bool(activate)
+            closed_trades: list[TradeRecord] = []
+
+            if activate:
+                open_meta = {
+                    sym: (pos.entry_regime, dict(pos.entry_agent_votes))
+                    for sym, pos in self.broker.positions.items()
+                }
+                self.config.autonomous_enabled = False
+                self._persist_config()
+                closed_trades = self.broker.flatten_all(
+                    ticks=ticks,
+                    orderbooks=orderbooks,
+                    action="KILL_SWITCH",
+                    config=self.config,
+                    now=now,
+                )
+                ccy = self._currency_label()
+                ai_learned = False
+                for tr in closed_trades:
+                    self.storage.save_trade(tr)
+                    sig = self.signals.get(tr.symbol)
+                    entry_regime, entry_votes = open_meta.get(
+                        tr.symbol,
+                        (sig.regime if sig else "HIGH_VOLATILITY", {}),
+                    )
+                    if entry_votes:
+                        self.ai_brain.record_trade_outcome(
+                            regime=entry_regime,
+                            agent_votes=entry_votes,
+                            side=tr.side,
+                            realized_pnl_pct=tr.realized_pnl_pct,
+                        )
+                        ai_learned = True
+                    try:
+                        self.experiment.append_event(
+                            "TRADE_CLOSED",
+                            self._build_trade_close_payload(tr, entry_regime, entry_votes, macro),
+                        )
+                    except Exception as exc:
+                        logger.warning("Failed appending KILL_SWITCH TRADE_CLOSED event: %s", exc)
+                    self._append_decision(
+                        DecisionLogEntry(
+                            timestamp=now,
+                            symbol=tr.symbol,
+                            regime=sig.regime if sig else "HIGH_VOLATILITY",
+                            composite_score=sig.composite_score if sig else 0.0,
+                            action=sig.action if sig else "HOLD",
+                            executed=True,
+                            reason=f"KILL SWITCH liquidated {tr.side} ({tr.realized_pnl:+.2f} {ccy})",
+                        )
+                    )
+                if ai_learned:
+                    self._persist_ai_brain()
+                pt = self.broker.record_equity_point(now)
+                self.storage.save_equity_point(pt)
+                self._last_equity_record_ts = now
+
+            self._persist_account_state()
+            risk_dump = self._current_risk_state_unlocked().model_dump()
+            closed_dump = [t.model_dump() for t in closed_trades]
+
+        await self.broadcast_snapshot()
+        return {"ok": True, "closed_trades": closed_dump, "risk": risk_dump}
+
+    async def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Apply partial or full BotConfig updates with Pydantic validation."""
+        async with self._state_lock:
+            current = self.config.model_dump()
+            for key, val in patch.items():
+                if key == "strategy_weights" and isinstance(val, dict):
+                    merged = dict(current.get("strategy_weights", DEFAULT_STRATEGY_WEIGHTS))
+                    merged.update({k: float(v) for k, v in val.items()})
+                    current["strategy_weights"] = merged
+                elif key in current:
+                    current[key] = val
+            self.config = BotConfig.model_validate(current)
+            self._persist_config()
+            cfg_dump = self.config.model_dump()
+
+        await self.broadcast_snapshot()
+        return {"ok": True, "config": cfg_dump}
+
+    async def reset_account(self, initial_capital: float = 5000.0) -> dict[str, Any]:
+        """Clear persisted paper trading history and reinitialize capital in account currency."""
+        cap = float(initial_capital)
+        if cap < 100.0:
+            raise ValueError("Initial capital must be at least 100")
+
+        async with self._state_lock:
+            self.storage.clear_paper_account()
+            self.risk_manager.reset()
+            self.broker.reset(initial_capital=cap, currency=self.config.currency)
+            self.config.initial_capital = cap
+            self.decision_log.clear()
+            self._last_skip_log.clear()
+            if self.broker.equity_curve:
+                self.storage.save_equity_point(self.broker.equity_curve[-1])
+                self._last_equity_record_ts = self.broker.equity_curve[-1].timestamp
+            self._persist_config()
+            self._persist_account_state()
+            metrics_dump = self.broker.get_metrics().model_dump()
+
+        await self.broadcast_snapshot()
+        return {"ok": True, "metrics": metrics_dump}
+
+    async def start_new_experiment(
+        self,
+        name: str | None = None,
+        initial_capital: float = 5000.0,
+        target_days: int = 14,
+    ) -> dict[str, Any]:
+        """Reset paper account to EUR capital, clear old positions/trades, start fresh SHA-256 audit chain, and broadcast."""
+        cap = float(initial_capital)
+        if cap < 100.0:
+            raise ValueError("Initial capital must be at least €100")
+        days = max(1, int(target_days))
+        ticks = self.market_feed.get_all_ticks()
+        macro = self.market_feed.get_macro_context()
+
+        async with self._state_lock:
+            self.storage.clear_paper_account()
+            self.risk_manager.reset()
+            self.config.currency = "EUR"
+            self.config.initial_capital = cap
+            self.broker.set_fx_rate(macro.eur_usd_rate)
+            self.broker.reset(initial_capital=cap, currency="EUR")
+            self.decision_log.clear()
+            self._last_skip_log.clear()
+
+            exp_status = self.experiment.start_new_experiment(
+                config=self.config,
+                ticks=ticks,
+                name=name,
+                initial_capital=cap,
+                target_days=days,
+            )
+            self.broker.active_experiment_id = self.experiment.experiment_id
+
+            if self.broker.equity_curve:
+                self.storage.save_equity_point(self.broker.equity_curve[-1])
+                self._last_equity_record_ts = self.broker.equity_curve[-1].timestamp
+            self._last_experiment_equity_ts = time.time()
+            self._persist_config()
+            self._persist_account_state()
+            exp_dump = exp_status.model_dump()
+
+        await self.broadcast_snapshot()
+        return {"ok": True, "experiment": exp_dump}
+
+    async def get_experiment_status(self) -> ExperimentStatus:
+        """Return live ExperimentStatus with benchmark alpha and readiness gates."""
+        ticks = self.market_feed.get_all_ticks()
+        async with self._state_lock:
+            metrics = self.broker.get_metrics()
+            risk = self._current_risk_state_unlocked()
+            return self.experiment.get_status(metrics=metrics, ticks=ticks, risk=risk)
+
+    async def verify_experiment_chain(self) -> dict[str, Any]:
+        """Cryptographically verify the SHA-256 audit chain for the active experiment."""
+        verified, records, latest_hash = self.experiment.verify_chain()
+        return {
+            "verified": verified,
+            "records": records,
+            "latest_hash": latest_hash,
+        }
+
+    async def get_experiment_audit_log(self, limit: int = 200) -> dict[str, Any]:
+        """Return newest-first SHA-256 chained audit records for the active experiment."""
+        return {
+            "experiment_id": self.experiment.experiment_id,
+            "records": self.experiment.get_audit_log(limit=limit),
+        }
+
+    async def get_experiment_report(self, fmt: str = "markdown") -> tuple[str, Any]:
+        """Generate a scientific experiment audit report in Markdown or JSON format."""
+        ticks = self.market_feed.get_all_ticks()
+        async with self._state_lock:
+            metrics = self.broker.get_metrics()
+            risk = self._current_risk_state_unlocked()
+            ai_status = self.ai_brain.get_status(
+                llm_provider=self.llm_strategist.provider_name,
+                llm_active=self.llm_strategist.is_active,
+            )
+            trades = sorted(self.broker.trades, key=lambda t: t.timestamp, reverse=True)
+            exp_id = self.experiment.experiment_id
+            if fmt.lower() == "json":
+                return exp_id, self.experiment.generate_report_json(
+                    metrics=metrics,
+                    ticks=ticks,
+                    risk=risk,
+                    ai_status=ai_status,
+                    trades=trades,
+                )
+            return exp_id, self.experiment.generate_report_markdown(
+                metrics=metrics,
+                ticks=ticks,
+                risk=risk,
+                ai_status=ai_status,
+                trades=trades,
+            )
+
+    async def get_ai_status(self) -> AIBrainStatus:
+        """Return live Meridian AI Brain Bayesian telemetry and LLM overlay status."""
+        async with self._state_lock:
+            return self.ai_brain.get_status(
+                llm_provider=self.llm_strategist.provider_name,
+                llm_active=self.llm_strategist.is_active,
+            )
+
+    async def run_backtest(self, req: BacktestRequest) -> BacktestResult:
+        """Run zero-lookahead historical backtest on real exchange candles."""
+        if req.symbol not in SYMBOL_MAP:
+            raise ValueError(f"Unknown symbol: {req.symbol}")
+
+        candles = await self.market_feed.fetch_candles(
+            req.symbol, timeframe=req.timeframe, limit=300
+        )
+        if not candles:
+            candles = self.market_feed.get_cached_candles(req.symbol, req.timeframe)
+        if len(candles) < 30:
+            raise ValueError(
+                f"Insufficient historical candles for {req.symbol} ({req.timeframe}): got {len(candles)}"
+            )
+
+        btc_candles: list[Candle] | None = None
+        if req.symbol != "BTC-USD":
+            btc_candles = await self.market_feed.fetch_candles(
+                "BTC-USD", timeframe=req.timeframe, limit=300
+            )
+            if not btc_candles:
+                btc_candles = self.market_feed.get_cached_candles("BTC-USD", req.timeframe) or None
+
+        return await asyncio.to_thread(self.backtest_engine.run, req, candles, btc_candles)
