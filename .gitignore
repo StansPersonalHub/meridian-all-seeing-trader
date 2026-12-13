@@ -15,6 +15,7 @@ meridian.db-wal
 meridian.db-shm
 experiments/
 logs/
+backups/
 
 # OS & Editors
 .DS_Store

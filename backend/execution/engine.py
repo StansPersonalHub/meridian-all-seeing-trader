@@ -143,7 +143,7 @@ class TradingEngine:
     # ------------------------------------------------------------------
 
     def _load_persisted_state(self) -> None:
-        """Hydrate config, cash, positions, trades, and equity curve from SQLite."""
+        """Hydrate full config, cash, positions, dynamic stocks, cooldowns, trades, equity, AI brain, and thoughts from SQLite."""
         try:
             saved_cfg = self.storage.load_kv("bot_config")
             if isinstance(saved_cfg, dict):
@@ -173,6 +173,17 @@ class TradingEngine:
                     self.broker._position_fx = {
                         str(k): float(v) for k, v in raw_pos_fx.items() if v is not None and float(v) > 0.0
                     }
+                raw_pos_atr = acct.get("position_atr")
+                if isinstance(raw_pos_atr, dict):
+                    self.broker._position_atr = {
+                        str(k): float(v) for k, v in raw_pos_atr.items() if v is not None and float(v) > 0.0
+                    }
+                raw_cooldowns = acct.get("cooldowns")
+                if isinstance(raw_cooldowns, dict):
+                    now_ts = time.time()
+                    self.broker.cooldowns = {
+                        str(k): float(v) for k, v in raw_cooldowns.items() if v is not None and float(v) > now_ts
+                    }
             else:
                 self.broker.currency = self.config.currency.upper()
                 self.broker.initial_capital = self.config.initial_capital
@@ -180,7 +191,7 @@ class TradingEngine:
                 self.broker.peak_nav = self.config.initial_capital
                 self.broker.day_start_nav = self.config.initial_capital
 
-            trades = self.storage.load_trades(limit=250)
+            trades = self.storage.load_trades(limit=10000)
             self.broker.trades = sorted(trades, key=lambda t: t.timestamp)
 
             positions = self.storage.load_positions()
@@ -195,7 +206,7 @@ class TradingEngine:
                 ):
                     self.broker._entry_agent_contributions[trade.symbol] = dict(trade.agent_contributions)
 
-            eq = self.storage.load_equity_curve(limit=500)
+            eq = self.storage.load_equity_curve(limit=10000)
             self.broker.equity_curve = sorted(eq, key=lambda p: p.timestamp)
 
             if not self.broker.equity_curve:
@@ -205,6 +216,59 @@ class TradingEngine:
         except Exception as exc:
             logger.exception("Error loading persisted paper account state: %s", exc)
 
+        # Restore dynamically promoted radar stocks AND any open non-core positions so stops/quotes resume instantly!
+        try:
+            from backend.config import SymbolSpec
+
+            saved_dyn = self.storage.load_kv("dynamic_symbols")
+            if isinstance(saved_dyn, list):
+                for item in saved_dyn[:MAX_DYNAMIC_POOL]:
+                    if not isinstance(item, dict):
+                        continue
+                    sym = str(item.get("symbol", "")).strip().upper()
+                    if not sym or sym in SYMBOL_MAP or sym in self.market_feed.dynamic_specs:
+                        continue
+                    self.market_feed.dynamic_specs[sym] = SymbolSpec(
+                        symbol=sym,
+                        name=str(item.get("name") or sym)[:48],
+                        asset_class="equity",
+                        sector=str(item.get("sector") or "All-Seeing Radar")[:40],
+                        yahoo_symbol=sym,
+                        keywords=(sym.lower(),),
+                        price_decimals=int(item.get("price_decimals", 2)),
+                        qty_decimals=int(item.get("qty_decimals", 3)),
+                    )
+            # Guarantee every open non-core position is ALWAYS tracked in dynamic_specs even if kv missed it
+            for sym in self.broker.positions:
+                if sym not in SYMBOL_MAP and sym not in self.market_feed.dynamic_specs:
+                    self.market_feed.dynamic_specs[sym] = SymbolSpec(
+                        symbol=sym,
+                        name=sym,
+                        asset_class="equity",
+                        sector="Recovered Position",
+                        yahoo_symbol=sym,
+                        keywords=(sym.lower(),),
+                        price_decimals=2,
+                        qty_decimals=3,
+                    )
+        except Exception as exc:
+            logger.warning("Failed to hydrate dynamic_symbols: %s", exc)
+
+        # Restore AI cognition stream & monotonic thought counter seamlessly across restarts
+        try:
+            saved_thoughts = self.storage.load_kv("thought_state")
+            if isinstance(saved_thoughts, dict):
+                self.total_thoughts_count = max(0, int(saved_thoughts.get("total_thoughts_count", 0)))
+                events = saved_thoughts.get("events")
+                if isinstance(events, list):
+                    self.thought_stream.clear()
+                    for ev in events[:80]:
+                        if isinstance(ev, dict):
+                            self.thought_stream.append(ev)
+                    self.total_thoughts_count = max(self.total_thoughts_count, len(self.thought_stream))
+        except Exception as exc:
+            logger.warning("Failed to hydrate thought_state: %s", exc)
+
         try:
             saved_ai = self.storage.load_kv("ai_brain_state")
             if isinstance(saved_ai, dict):
@@ -212,22 +276,51 @@ class TradingEngine:
         except Exception as exc:
             logger.warning("Failed to hydrate ai_brain_state; starting fresh: %s", exc)
 
+    def _persist_dynamic_symbols(self) -> None:
+        """Persist dynamically promoted SEC stocks so open positions & radar watchlist survive crashes."""
+        try:
+            payload = [
+                {
+                    "symbol": s.symbol,
+                    "name": s.name,
+                    "sector": s.sector,
+                    "price_decimals": s.price_decimals,
+                    "qty_decimals": s.qty_decimals,
+                }
+                for s in self.market_feed.dynamic_specs.values()
+            ]
+            self.storage.save_kv("dynamic_symbols", payload)
+        except Exception as exc:
+            logger.warning("Failed to persist dynamic_symbols: %s", exc)
+
     def _persist_account_state(self) -> None:
-        """Persist cash, currency, FX, peak/day NAV, kill switch flag, and open positions to SQLite."""
+        """Persist cash, currency, FX, ATR, cooldowns, peak/day NAV, open positions, dynamic stocks, and thoughts to SQLite."""
         try:
             self.storage.save_positions(self.broker.positions)
+            now_ts = time.time()
+            active_cooldowns = {k: v for k, v in self.broker.cooldowns.items() if v > now_ts}
             self.storage.save_kv(
                 "account_state",
                 {
                     "currency": self.broker.currency,
                     "eur_usd_rate": self.broker.eur_usd_rate,
                     "position_fx": dict(self.broker._position_fx),
+                    "position_atr": dict(self.broker._position_atr),
+                    "cooldowns": active_cooldowns,
                     "initial_capital": self.broker.initial_capital,
                     "cash": self.broker.cash,
                     "peak_nav": self.broker.peak_nav,
                     "day_start_nav": self.broker.day_start_nav,
                     "day_start_date": self.broker.day_start_date,
                     "kill_switch_active": self.broker.kill_switch_active,
+                },
+            )
+            self._persist_dynamic_symbols()
+            self.storage.save_kv(
+                "thought_state",
+                {
+                    "total_thoughts_count": self.total_thoughts_count,
+                    "events": list(self.thought_stream)[:60],
                 },
             )
         except Exception as exc:
@@ -1073,6 +1166,7 @@ class TradingEngine:
             return None
 
         self.storage.save_trade(trade)
+        self._persist_account_state()
         try:
             self.experiment.append_event(
                 "TRADE_OPENED",
@@ -2196,6 +2290,7 @@ class TradingEngine:
                 name = resolved["company_name"]
 
         spec = await self.market_feed.register_dynamic_symbol(sym, name=name, sector=sector)
+        self._persist_dynamic_symbols()
         why_promo = reason.strip()
         if why_promo and not why_promo.lower().startswith("why "):
             why_promo = f"Why I added {sym}: {why_promo}"
@@ -2248,6 +2343,7 @@ class TradingEngine:
                 raise ValueError(f"Cannot remove {sym} while an open paper position exists.")
             removed = self.market_feed.unregister_dynamic_symbol(sym)
             self.signals.pop(sym, None)
+            self._persist_dynamic_symbols()
         for disc in self.latest_radar.get("discoveries", []):
             if disc.get("symbol") == sym:
                 disc["promoted_to_live"] = False

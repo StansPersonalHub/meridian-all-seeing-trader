@@ -59,7 +59,8 @@ class MeridianStorage:
         with self._lock:
             cur = self._conn.cursor()
             cur.execute("PRAGMA journal_mode=WAL;")
-            cur.execute("PRAGMA synchronous=NORMAL;")
+            cur.execute("PRAGMA synchronous=FULL;")
+            cur.execute("PRAGMA busy_timeout=15000;")
             cur.execute("PRAGMA foreign_keys=ON;")
 
             cur.execute(
@@ -335,3 +336,16 @@ class MeridianStorage:
                 _PAPER_ACCOUNT_KV_KEYS,
             )
             self._conn.commit()
+
+    def backup_database(self, dest_path: Path | str) -> Path:
+        """Create a consistent hot SQLite backup using SQLite's online backup API."""
+        target = Path(dest_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with self._lock:
+            self._conn.commit()
+            dst_conn = sqlite3.connect(str(target), timeout=15.0)
+            try:
+                self._conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        return target
