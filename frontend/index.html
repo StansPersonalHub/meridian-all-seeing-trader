@@ -567,6 +567,33 @@
             </form>
           </div>
 
+          <!-- All-Seeing Eye · 10,338-Stock Live News & Causal Discovery Radar -->
+          <div class="panel radar-panel">
+            <div class="panel-header radar-header">
+              <div class="panel-title-stack">
+                <span class="panel-title">
+                  <span data-icon="radar" data-icon-size="15" class="gold"></span>
+                  <span>All-Seeing Eye · Live 10,338-stock causal discovery radar</span>
+                </span>
+                <span id="radar-meta-line" class="panel-subtitle">Scanning official SEC EDGAR directory · 12 causal supply-chain ripple themes · 2nd-order hidden gems</span>
+              </div>
+              <div class="radar-header-actions">
+                <label class="research-refresh-toggle" for="radar-gems-only">
+                  <input id="radar-gems-only" class="checkbox-pill" type="checkbox" checked />
+                  <span>Hidden gems only</span>
+                </label>
+                <button id="btn-radar-scan" class="btn btn-primary btn-sm" type="button">
+                  <span data-icon="radar" data-icon-size="13"></span>
+                  <span>Scan global news</span>
+                </button>
+              </div>
+            </div>
+            <div id="radar-themes-bar" class="radar-themes-bar"></div>
+            <div id="radar-cards-grid" class="radar-cards-grid">
+              <div class="empty-state">Scanning live global news wires against 10,338 SEC public companies...</div>
+            </div>
+          </div>
+
           <!-- Live Equity Conviction Screener Strip -->
           <div class="panel">
             <div class="panel-header">
@@ -1023,6 +1050,13 @@
                       <span>Allow equity execution during US pre-market and after-hours sessions</span>
                     </span>
                     <input id="cfg-extended-hours" class="checkbox-pill" type="checkbox" checked />
+                  </label>
+                  <label class="toggle-row">
+                    <span class="toggle-label-group">
+                      <strong>Auto-promote radar hidden gems</strong>
+                      <span>Automatically add top news/causal SEC discoveries (up to 4) into the live trading pool</span>
+                    </span>
+                    <input id="cfg-auto-promote" class="checkbox-pill" type="checkbox" checked />
                   </label>
                   <label class="toggle-row">
                     <span class="toggle-label-group">

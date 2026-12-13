@@ -153,9 +153,9 @@ async def get_candles(
     timeframe: Timeframe = Query(default="5m"),
     limit: int = Query(default=200, ge=10, le=500),
 ) -> dict[str, Any]:
-    if symbol not in SYMBOL_MAP:
-        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     engine = get_engine()
+    if engine.market_feed.get_spec(symbol) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     try:
         return await engine.get_candles_with_indicators(
             symbol=symbol, timeframe=timeframe, limit=limit
@@ -169,9 +169,9 @@ async def get_candles(
 
 @app.get("/api/orderbook/{symbol}", response_model=OrderBook)
 async def get_orderbook(symbol: str) -> OrderBook:
-    if symbol not in SYMBOL_MAP:
-        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     engine = get_engine()
+    if engine.market_feed.get_spec(symbol) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     ob = engine.get_orderbook(symbol)
     if ob is not None:
         return ob
@@ -196,9 +196,9 @@ async def get_news(
     symbol: str | None = Query(default=None),
     limit: int = Query(default=80, ge=1, le=250),
 ) -> dict[str, Any]:
-    if symbol is not None and symbol != "" and symbol not in SYMBOL_MAP:
-        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     engine = get_engine()
+    if symbol is not None and symbol != "" and engine.market_feed.get_spec(symbol) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
     return engine.get_news(symbol=symbol or None, limit=limit)
 
 
@@ -265,9 +265,9 @@ async def reset_account(req: ResetAccountRequest) -> dict[str, Any]:
 
 @app.post("/api/backtest", response_model=BacktestResult)
 async def run_backtest(req: BacktestRequest) -> BacktestResult:
-    if req.symbol not in SYMBOL_MAP:
-        raise HTTPException(status_code=404, detail=f"Unknown symbol: {req.symbol}")
     engine = get_engine()
+    if engine.market_feed.get_spec(req.symbol) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol: {req.symbol}")
     try:
         return await engine.run_backtest(req)
     except ValueError as exc:
@@ -354,17 +354,62 @@ async def get_graph_context(
     symbol: str,
     side: Literal["LONG", "SHORT"] = Query(default="LONG"),
 ) -> dict[str, Any]:
-    if symbol not in SYMBOL_MAP:
-        raise HTTPException(status_code=404, detail=f"Unknown symbol: {symbol}")
+    sym = symbol.strip().upper()
+    if not _TICKER_RE.fullmatch(sym):
+        raise HTTPException(status_code=400, detail=f"Invalid symbol: {symbol}")
     engine = get_engine()
-    sig = engine.signals.get(symbol)
+    sig = engine.signals.get(sym)
     macro = engine.market_feed.get_macro_context()
     return engine.memory_graph.retrieve_context(
-        symbol=symbol,
+        symbol=sym,
         regime=sig.regime if sig else "MEAN_REVERTING",
         side=side,
         fear_greed_value=macro.fear_greed_value,
     )
+
+
+# ------------------------------------------------------------------
+# All-Seeing Eye — 10,338-Stock Omniscience Radar & Promotion Endpoints
+# ------------------------------------------------------------------
+
+
+@app.get("/api/radar/discoveries")
+async def get_radar_discoveries() -> dict[str, Any]:
+    engine = get_engine()
+    if not engine.latest_radar:
+        return await engine.run_radar_scan()
+    return engine.latest_radar
+
+
+@app.post("/api/radar/scan")
+async def trigger_radar_scan() -> dict[str, Any]:
+    engine = get_engine()
+    return await engine.run_radar_scan()
+
+
+@app.post("/api/radar/promote/{symbol}")
+async def promote_radar_symbol(symbol: str) -> dict[str, Any]:
+    sym = symbol.strip().upper()
+    if not _TICKER_RE.fullmatch(sym):
+        raise HTTPException(status_code=400, detail=f"Invalid ticker symbol: {symbol}")
+    engine = get_engine()
+    try:
+        return await engine.promote_symbol(sym)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Failed promoting symbol %s: %s", sym, exc)
+        raise HTTPException(status_code=500, detail=f"Promote error: {exc}") from exc
+
+
+@app.delete("/api/radar/promote/{symbol}")
+async def unpromote_radar_symbol(symbol: str) -> dict[str, Any]:
+    sym = symbol.strip().upper()
+    engine = get_engine()
+    try:
+        return await engine.unpromote_symbol(sym)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ------------------------------------------------------------------

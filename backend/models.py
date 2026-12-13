@@ -322,6 +322,8 @@ class BotConfig(BaseModel):
     cooldown_seconds: int = 300
     trade_extended_hours: bool = True
     trade_equities_when_closed: bool = False
+    auto_promote_discoveries: bool = True
+    max_dynamic_symbols: int = 4
     strategy_weights: dict[str, float] = Field(
         default_factory=lambda: dict(DEFAULT_STRATEGY_WEIGHTS)
     )

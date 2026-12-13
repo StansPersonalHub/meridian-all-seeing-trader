@@ -534,7 +534,11 @@ class BacktestEngine:
         alpha_pct = total_return_pct - buy_and_hold_pct
 
         spec = SYMBOL_MAP.get(req.symbol)
-        is_equity = spec is not None and spec.asset_class == "equity"
+        is_equity = (
+            spec.asset_class == "equity"
+            if spec is not None
+            else (not req.symbol.upper().endswith("-USD"))
+        )
         bars_per_year = (
             _BARS_PER_YEAR_EQUITY.get(req.timeframe, 19_656.0)
             if is_equity

@@ -17,6 +17,7 @@ from fastapi import WebSocket
 from backend.ai.adaptive_brain import MeridianAIBrain
 from backend.ai.llm_strategist import LLMStrategist
 from backend.ai.memory_graph import TemporalMemoryGraph
+from backend.ai.omniscience_radar import OmniscienceRadar
 from backend.backtest.engine import BacktestEngine
 from backend.config import DB_PATH, DEFAULT_STRATEGY_WEIGHTS, EQUITY_SYMBOLS, SYMBOL_MAP, UNIVERSE
 from backend.data.market_feed import MarketFeed
@@ -93,6 +94,10 @@ class TradingEngine:
                 self.research_engine = EquityDeepResearchEngine()
             except ImportError:
                 self.research_engine = None
+
+        self.radar = OmniscienceRadar()
+        self.latest_radar: dict[str, Any] = {}
+        self.RADAR_INTERVAL_S = 180.0
 
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
@@ -337,6 +342,7 @@ class TradingEngine:
             asyncio.create_task(self._candle_loop(), name="meridian_candle_loop"),
             asyncio.create_task(self._news_loop(), name="meridian_news_loop"),
             asyncio.create_task(self._macro_and_htf_loop(), name="meridian_macro_htf_loop"),
+            asyncio.create_task(self._omniscience_loop(), name="meridian_omniscience_loop"),
         ]
         logger.info("Meridian TradingEngine online with %d background loops", len(self._tasks))
 
@@ -354,7 +360,7 @@ class TradingEngine:
             self._persist_ai_brain()
             self._persist_config()
 
-        for closer in (self.market_feed.close, self.news_engine.close):
+        for closer in (self.market_feed.close, self.news_engine.close, self.radar.close):
             try:
                 await closer()
             except Exception as exc:
@@ -456,7 +462,8 @@ class TradingEngine:
             ticks = self.market_feed.get_all_ticks()
 
         orderbooks: dict[str, OrderBook] = {}
-        for spec in UNIVERSE:
+        active_specs = self.market_feed.all_specs()
+        for spec in active_specs:
             ob = self.market_feed.get_orderbook(spec.symbol)
             if ob is not None:
                 orderbooks[spec.symbol] = ob
@@ -478,8 +485,8 @@ class TradingEngine:
                 for sym, pos in self.broker.positions.items()
             }
 
-            # 1. Evaluate 7-agent AI-gated alpha ensemble across universe
-            for spec in UNIVERSE:
+            # 1. Evaluate 7-agent AI-gated alpha ensemble across core + promoted radar symbols
+            for spec in active_specs:
                 sym = spec.symbol
                 tick = ticks.get(sym) or self.market_feed.get_tick(sym)
                 candles = self.market_feed.get_cached_candles(sym, "5m")
@@ -594,7 +601,7 @@ class TradingEngine:
                     reverse=True,
                 )
                 for sym, sig in candidates:
-                    spec = SYMBOL_MAP.get(sym)
+                    spec = self.market_feed.get_spec(sym)
                     if spec is None:
                         continue
                     tick = ticks.get(sym) or self.market_feed.get_tick(sym)
@@ -820,7 +827,9 @@ class TradingEngine:
         now: float,
     ) -> TradeRecord | None:
         """Size, risk-check, execute, persist, and audit-log an approved autonomous trade (caller holds _state_lock)."""
-        spec = SYMBOL_MAP[sym]
+        spec = self.market_feed.get_spec(sym)
+        if spec is None:
+            return None
         nav = self.broker.get_nav()
         gross_exp = self.broker.get_gross_exposure()
         fx_rate = self.broker._effective_fx()
@@ -1001,6 +1010,18 @@ class TradingEngine:
             "experiment": exp_status.model_dump(),
             "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
+            "dynamic_symbols": [
+                {
+                    "symbol": s.symbol,
+                    "name": s.name,
+                    "asset_class": s.asset_class,
+                    "sector": s.sector,
+                    "price_decimals": s.price_decimals,
+                    "qty_decimals": s.qty_decimals,
+                }
+                for s in self.market_feed.dynamic_specs.values()
+            ],
+            "radar": self.latest_radar,
             "ticks": {sym: t.model_dump() for sym, t in ticks.items()},
             "orderbooks": {
                 sym: ob.model_dump()
@@ -1023,7 +1044,7 @@ class TradingEngine:
         limit: int = 200,
     ) -> dict[str, Any]:
         """Return OHLCV candles along with aligned EMA(9/21/55), VWAP, and Bollinger Bands."""
-        if symbol not in SYMBOL_MAP:
+        if self.market_feed.get_spec(symbol) is None:
             raise ValueError(f"Unknown symbol: {symbol}")
 
         limit = max(10, min(500, int(limit)))
@@ -1065,7 +1086,7 @@ class TradingEngine:
         }
 
     def get_orderbook(self, symbol: str) -> OrderBook | None:
-        if symbol not in SYMBOL_MAP:
+        if self.market_feed.get_spec(symbol) is None:
             raise ValueError(f"Unknown symbol: {symbol}")
         return self.market_feed.get_orderbook(symbol)
 
@@ -1083,10 +1104,9 @@ class TradingEngine:
 
     async def place_manual_order(self, req: ManualOrderRequest) -> dict[str, Any]:
         """Execute a discretionary manual market order (or close an opposite open position)."""
-        if req.symbol not in SYMBOL_MAP:
+        spec = self.market_feed.get_spec(req.symbol)
+        if spec is None:
             raise ValueError(f"Unknown symbol: {req.symbol}")
-
-        spec = SYMBOL_MAP[req.symbol]
         tick = self.market_feed.get_tick(req.symbol)
         ob = self.market_feed.get_orderbook(req.symbol)
 
@@ -1566,7 +1586,7 @@ class TradingEngine:
 
     async def run_backtest(self, req: BacktestRequest) -> BacktestResult:
         """Run zero-lookahead historical backtest on real exchange candles."""
-        spec = SYMBOL_MAP.get(req.symbol)
+        spec = self.market_feed.get_spec(req.symbol)
         if spec is None:
             raise ValueError(f"Unknown symbol: {req.symbol}")
 
@@ -1688,3 +1708,142 @@ class TradingEngine:
             reverse=True,
         )
         return items
+
+    # ------------------------------------------------------------------
+    # All-Seeing Eye — 10,338-Stock Omniscience Radar & Dynamic Promotion
+    # ------------------------------------------------------------------
+
+    async def _omniscience_loop(self) -> None:
+        """Periodically scan all 10,338 SEC stocks + 12 causal supply-chain themes from live news."""
+        await asyncio.sleep(3.0)
+        while self._running:
+            try:
+                await self.run_radar_scan()
+                await self.broadcast_snapshot()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("Error in _omniscience_loop: %s", exc)
+            await asyncio.sleep(self.RADAR_INTERVAL_S)
+
+    async def run_radar_scan(self) -> dict[str, Any]:
+        """Run immediate 10,338-stock SEC news & causal ripple scan and optional auto-promotion."""
+        news_items = self.news_engine.get_news(symbol=None, limit=140)
+        if not news_items:
+            try:
+                news_items = await self.news_engine.refresh_news()
+            except Exception:
+                news_items = []
+
+        promoted_now = set(self.market_feed.dynamic_specs.keys())
+        snapshot = await self.radar.scan(
+            news_items=news_items,
+            memory_graph=self.memory_graph,
+            llm_strategist=self.llm_strategist,
+            promoted_symbols=promoted_now,
+            max_discoveries=14,
+        )
+
+        # Auto-promote high-conviction hidden gems into the live autonomous trading pool
+        if self.config.auto_promote_discoveries:
+            max_slots = max(0, min(6, int(self.config.max_dynamic_symbols)))
+            for disc in snapshot.get("discoveries", []):
+                if len(self.market_feed.dynamic_specs) >= max_slots:
+                    break
+                sym = disc["symbol"]
+                if (
+                    disc.get("is_hidden_gem")
+                    and float(disc.get("conviction_score", 0.0)) >= 66.0
+                    and sym not in SYMBOL_MAP
+                    and sym not in self.market_feed.dynamic_specs
+                ):
+                    try:
+                        await self.promote_symbol(
+                            symbol=sym,
+                            name=disc.get("company_name"),
+                            sector=disc.get("theme", "All-Seeing Radar"),
+                            reason=disc.get("causal_chain", "Auto-promoted by All-Seeing Eye"),
+                            broadcast=False,
+                        )
+                        disc["promoted_to_live"] = True
+                    except Exception as exc:
+                        logger.debug("Auto-promotion skipped for %s: %s", sym, exc)
+
+        # Sync promoted flags
+        live_set = set(self.market_feed.dynamic_specs.keys()) | set(SYMBOL_MAP.keys())
+        for disc in snapshot.get("discoveries", []):
+            disc["promoted_to_live"] = disc["symbol"] in live_set
+
+        self.latest_radar = snapshot
+        return snapshot
+
+    async def promote_symbol(
+        self,
+        symbol: str,
+        name: str | None = None,
+        sector: str = "All-Seeing Radar",
+        reason: str = "Manual promotion from All-Seeing Radar",
+        broadcast: bool = True,
+    ) -> dict[str, Any]:
+        """Promote ANY of the 10,338 US SEC equities into the live streaming & trading pool."""
+        sym = symbol.strip().upper()
+        if not re.fullmatch(r"[A-Za-z0-9.\-]{1,12}", sym):
+            raise ValueError(f"Invalid ticker symbol: {symbol}")
+
+        if sym in SYMBOL_MAP:
+            return {"ok": True, "symbol": sym, "already_core": True}
+
+        if len(self.market_feed.dynamic_specs) >= 6 and sym not in self.market_feed.dynamic_specs:
+            raise ValueError("Maximum of 6 dynamic radar stocks reached; remove one first.")
+
+        if not name:
+            resolved = await self.radar.resolve_ticker(sym)
+            if resolved:
+                name = resolved["company_name"]
+
+        spec = await self.market_feed.register_dynamic_symbol(sym, name=name, sector=sector)
+        try:
+            self.experiment.append_event(
+                "RADAR_DISCOVERY_PROMOTED",
+                {"symbol": sym, "company_name": spec.name, "sector": spec.sector, "reason": reason[:240]},
+            )
+        except Exception:
+            pass
+
+        # Update latest_radar flag if present
+        for disc in self.latest_radar.get("discoveries", []):
+            if disc.get("symbol") == sym:
+                disc["promoted_to_live"] = True
+
+        # Trigger quick evaluation so signal & consensus appear immediately
+        try:
+            await self._evaluate_cycle(refresh_remote=False)
+        except Exception:
+            pass
+
+        if broadcast:
+            await self.broadcast_snapshot()
+
+        return {
+            "ok": True,
+            "symbol": spec.symbol,
+            "name": spec.name,
+            "sector": spec.sector,
+        }
+
+    async def unpromote_symbol(self, symbol: str) -> dict[str, Any]:
+        """Remove a dynamically promoted equity from the live watchlist if no open position exists."""
+        sym = symbol.strip().upper()
+        if sym in SYMBOL_MAP:
+            raise ValueError(f"{sym} is a core universe symbol and cannot be removed.")
+        async with self._state_lock:
+            if sym in self.broker.positions:
+                raise ValueError(f"Cannot remove {sym} while an open paper position exists.")
+            removed = self.market_feed.unregister_dynamic_symbol(sym)
+            self.signals.pop(sym, None)
+        for disc in self.latest_radar.get("discoveries", []):
+            if disc.get("symbol") == sym:
+                disc["promoted_to_live"] = False
+        await self.broadcast_snapshot()
+        return {"ok": removed, "symbol": sym}
+

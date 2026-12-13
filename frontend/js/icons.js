@@ -55,6 +55,11 @@ const PATHS = {
     '<circle cx="8" cy="3.2" r="1.6"/><circle cx="3.2" cy="12.2" r="1.6"/><circle cx="12.8" cy="12.2" r="1.6"/><line x1="7.1" y1="4.6" x2="4.1" y2="10.8"/><line x1="8.9" y1="4.6" x2="11.9" y2="10.8"/><line x1="4.8" y1="12.2" x2="11.2" y2="12.2"/>',
   externalLink:
     '<path d="M12.5 8.8v3.7a1 1 0 0 1-1 1h-8a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1h3.7"/><polyline points="9.8 2.5 13.5 2.5 13.5 6.2"/><line x1="7.2" y1="8.8" x2="13.5" y2="2.5"/>',
+  radar:
+    '<circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="3.2"/><line x1="8" y1="8" x2="12.2" y2="3.8"/><circle cx="8" cy="8" r="0.8" fill="currentColor" stroke="none"/>',
+  gitBranch:
+    '<circle cx="4.2" cy="3.5" r="1.5"/><circle cx="4.2" cy="12.5" r="1.5"/><circle cx="11.8" cy="6" r="1.5"/><line x1="4.2" y1="5" x2="4.2" y2="11"/><path d="M11.8 7.5c0 2.5-2 3.5-7.6 3.5"/>',
+  plus: '<line x1="8" y1="3.2" x2="8" y2="12.8"/><line x1="3.2" y1="8" x2="12.8" y2="8"/>',
 };
 
 /**

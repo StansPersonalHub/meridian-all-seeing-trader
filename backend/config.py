@@ -206,8 +206,28 @@ NEWS_RSS_FEEDS: list[tuple[str, str]] = [
         "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
     ),
     (
+        "CNBC Tech",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910",
+    ),
+    (
+        "CNBC Investing",
+        "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069",
+    ),
+    (
+        "MarketWatch Top",
+        "https://feeds.content.dowjones.io/public/rss/mw_topstories",
+    ),
+    (
         "Google Finance Equities",
         "https://news.google.com/rss/search?q=NVIDIA+OR+Apple+OR+Microsoft+OR+ASML+OR+stock+market+OR+Federal+Reserve+OR+earnings&hl=en-US&gl=US&ceid=US:en",
+    ),
+    (
+        "Google Catalysts",
+        "https://news.google.com/rss/search?q=stock+surge+OR+earnings+beat+OR+AI+infrastructure+OR+semiconductor+OR+biotech+FDA+OR+defense+contract&hl=en-US&gl=US&ceid=US:en",
+    ),
+    (
+        "Google Supply Chain",
+        "https://news.google.com/rss/search?q=energy+grid+OR+nuclear+power+OR+data+center+cooling+OR+copper+shortage+OR+small+cap+breakout&hl=en-US&gl=US&ceid=US:en",
     ),
     (
         "Cointelegraph",

@@ -183,6 +183,60 @@ class MarketFeed:
         self.orderbooks: dict[str, OrderBook] = {}
         self.candles: dict[tuple[str, Timeframe], list[Candle]] = {}
         self.macro_context: MacroContext = MacroContext()
+        self.dynamic_specs: dict[str, SymbolSpec] = {}
+
+    def all_specs(self) -> list[SymbolSpec]:
+        """Return core UNIVERSE specs plus any dynamically promoted radar stocks."""
+        return list(UNIVERSE) + list(self.dynamic_specs.values())
+
+    def get_spec(self, symbol: str) -> SymbolSpec | None:
+        sym = symbol.strip().upper()
+        return SYMBOL_MAP.get(sym) or self.dynamic_specs.get(sym)
+
+    async def register_dynamic_symbol(
+        self,
+        symbol: str,
+        name: str | None = None,
+        sector: str = "All-Seeing Radar",
+    ) -> SymbolSpec:
+        """Promote any of the 10,338 US SEC equities into the live streaming pool."""
+        sym = symbol.strip().upper()
+        if sym in SYMBOL_MAP:
+            return SYMBOL_MAP[sym]
+        existing = self.dynamic_specs.get(sym)
+        if existing is not None:
+            return existing
+        spec = SymbolSpec(
+            symbol=sym,
+            name=(name or sym).strip()[:48],
+            asset_class="equity",
+            sector=sector[:40],
+            yahoo_symbol=sym,
+            keywords=(sym.lower(),),
+            price_decimals=2,
+            qty_decimals=3,
+        )
+        self.dynamic_specs[sym] = spec
+        await asyncio.gather(
+            self._refresh_equity_symbol(spec),
+            self.fetch_candles(sym, timeframe="5m"),
+            self.fetch_candles(sym, timeframe="15m"),
+            self.fetch_candles(sym, timeframe="1h"),
+            return_exceptions=True,
+        )
+        return spec
+
+    def unregister_dynamic_symbol(self, symbol: str) -> bool:
+        """Remove a dynamically promoted equity from live streaming."""
+        sym = symbol.strip().upper()
+        if sym not in self.dynamic_specs:
+            return False
+        self.dynamic_specs.pop(sym, None)
+        self.ticks.pop(sym, None)
+        self.orderbooks.pop(sym, None)
+        for tf in ("1m", "5m", "15m", "1h"):
+            self.candles.pop((sym, tf), None)  # type: ignore[arg-type]
+        return True
 
     def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -361,10 +415,10 @@ class MarketFeed:
             self._refresh_crypto_symbol(SYMBOL_MAP[sym], kraken_map.get(sym))
             for sym in CRYPTO_SYMBOLS
         ]
-        equity_tasks = [
-            self._refresh_equity_symbol(SYMBOL_MAP[sym])
-            for sym in EQUITY_SYMBOLS
-        ]
+        equity_specs = [SYMBOL_MAP[sym] for sym in EQUITY_SYMBOLS] + list(
+            self.dynamic_specs.values()
+        )
+        equity_tasks = [self._refresh_equity_symbol(spec) for spec in equity_specs]
 
         results = await asyncio.gather(*crypto_tasks, *equity_tasks, return_exceptions=True)
         for res in results:
@@ -694,8 +748,8 @@ class MarketFeed:
             logger.warning("Failed parsing Yahoo equity quote for %s: %s", spec.symbol, exc)
 
     async def refresh_candles(self, timeframe: Timeframe = "5m") -> None:
-        """Refresh OHLCV candle caches for all active symbols in the universe."""
-        tasks = [self.fetch_candles(spec.symbol, timeframe=timeframe) for spec in UNIVERSE]
+        """Refresh OHLCV candle caches for all active symbols in the universe + dynamic radar."""
+        tasks = [self.fetch_candles(spec.symbol, timeframe=timeframe) for spec in self.all_specs()]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for res in results:
             if isinstance(res, Exception):
@@ -708,7 +762,7 @@ class MarketFeed:
         limit: int = 240,
     ) -> list[Candle]:
         """Fetch real OHLCV candles sorted oldest->newest, falling back gracefully on errors."""
-        spec = SYMBOL_MAP.get(symbol)
+        spec = self.get_spec(symbol)
         if spec is None:
             logger.warning("Unknown symbol requested for candles: %s", symbol)
             return []

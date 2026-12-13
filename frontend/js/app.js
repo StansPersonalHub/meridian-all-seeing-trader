@@ -90,7 +90,7 @@ const state = {
   orderbooks: {},
   orderbook: null,
 
-  // Institutional Equity Deep Research
+  // Institutional Equity Deep Research & All-Seeing Eye Radar
   researchSymbol: 'NVDA',
   researchDossier: null,
   researchLoading: false,
@@ -99,6 +99,11 @@ const state = {
   researchRequestSeq: 0,
   researchScreener: [],
   researchScreenerLoading: false,
+  dynamicSymbols: [],
+  radar: null,
+  radarThemeFilter: 'all',
+  radarGemsOnly: true,
+  radarLoading: false,
 
   // Interactive UI controls
   ticketSide: 'BUY',
@@ -599,6 +604,25 @@ function applySnapshot(snap) {
   if (snap.experiment || snap.experiment_status) state.experiment = snap.experiment || snap.experiment_status;
   if (Array.isArray(snap.recent_audit_log) && snap.recent_audit_log.length) {
     state.auditLog = snap.recent_audit_log;
+  }
+  if (Array.isArray(snap.dynamic_symbols)) {
+    state.dynamicSymbols = snap.dynamic_symbols;
+    for (const ds of snap.dynamic_symbols) {
+      if (ds && ds.symbol && !SYMBOL_MAP[ds.symbol]) {
+        SYMBOL_MAP[ds.symbol] = {
+          symbol: ds.symbol,
+          name: ds.name || ds.symbol,
+          asset_class: ds.asset_class || 'equity',
+          sector: ds.sector || 'All-Seeing Radar',
+          price_decimals: ds.price_decimals ?? 2,
+          qty_decimals: ds.qty_decimals ?? 3,
+          isDynamic: true,
+        };
+      }
+    }
+  }
+  if (snap.radar && typeof snap.radar === 'object' && Object.keys(snap.radar).length) {
+    state.radar = snap.radar;
   }
   if (snap.ticks) state.ticks = snap.ticks;
   if (snap.signals) state.signals = snap.signals;
@@ -1161,7 +1185,20 @@ function renderWatchlist() {
   if (!container) return;
 
   const openSyms = new Set(state.positions.map((p) => p.symbol));
-  const filtered = UNIVERSE.filter((item) => {
+  const coreSyms = new Set(UNIVERSE.map((u) => u.symbol));
+  const dynamicList = (state.dynamicSymbols || [])
+    .filter((d) => d && d.symbol && !coreSyms.has(d.symbol))
+    .map((d) => ({
+      symbol: d.symbol,
+      name: d.name || d.symbol,
+      asset_class: d.asset_class || 'equity',
+      sector: d.sector || 'All-Seeing Radar',
+      price_decimals: d.price_decimals ?? 2,
+      qty_decimals: d.qty_decimals ?? 3,
+    }));
+
+  const allItems = [...UNIVERSE, ...dynamicList];
+  const filtered = allItems.filter((item) => {
     if (state.assetFilter === 'all') return true;
     return item.asset_class === state.assetFilter;
   });
@@ -1171,14 +1208,20 @@ function renderWatchlist() {
   }
 
   if (state.assetFilter === 'all') {
-    const equities = filtered.filter((s) => s.asset_class === 'equity');
-    const cryptos = filtered.filter((s) => s.asset_class === 'crypto');
+    const equities = UNIVERSE.filter((s) => s.asset_class === 'equity');
+    const cryptos = UNIVERSE.filter((s) => s.asset_class === 'crypto');
     const sections = [];
     if (equities.length) {
       sections.push(
         `<div class="watch-group-header"><span>Equities &amp; ETFs</span><span class="watch-group-count">${equities.length}</span></div>`
       );
       sections.push(equities.map((spec) => renderWatchlistRow(spec, openSyms)).join(''));
+    }
+    if (dynamicList.length) {
+      sections.push(
+        `<div class="watch-group-header"><span class="radar-tag">Radar · Discovered</span><span class="watch-group-count">${dynamicList.length}</span></div>`
+      );
+      sections.push(dynamicList.map((spec) => renderWatchlistRow(spec, openSyms)).join(''));
     }
     if (cryptos.length) {
       sections.push(
@@ -2612,8 +2655,186 @@ function renderResearchDossier() {
   `;
 }
 
+function renderRadarPanel() {
+  const metaEl = document.getElementById('radar-meta-line');
+  const themesEl = document.getElementById('radar-themes-bar');
+  const gridEl = document.getElementById('radar-cards-grid');
+  if (!gridEl) return;
+
+  const radar = state.radar;
+  if (!radar || !Array.isArray(radar.discoveries)) {
+    gridEl.innerHTML = `<div class="empty-state">${
+      state.radarLoading
+        ? 'Scanning 10,338 SEC public companies and 12 causal supply-chain themes...'
+        : 'Click "Scan global news" to discover hidden-gem stocks across 10,338 SEC issuers.'
+    }</div>`;
+    return;
+  }
+
+  const secTotal = Number(radar.sec_universe_size || 10338).toLocaleString('en-US');
+  const scanned = Number(radar.scanned_headlines || 0);
+  const llmTag = radar.llm_powered
+    ? `LLM active (${radar.llm_provider})`
+    : 'Causal Graph + SEC 10K';
+  if (metaEl) {
+    metaEl.textContent = `${secTotal} SEC stocks indexed · ${scanned} live headlines scanned · ${llmTag}`;
+  }
+
+  const themes = radar.active_themes || [];
+  if (themesEl) {
+    const allActive = state.radarThemeFilter === 'all' ? 'active' : '';
+    const chips = [
+      `<button class="radar-theme-chip ${allActive}" data-radar-theme="all" type="button">All themes (${radar.discoveries.length})</button>`,
+      ...themes.map((t) => {
+        const active = state.radarThemeFilter === t.name ? 'active' : '';
+        const dotColor =
+          t.sentiment > 0.08 ? 'var(--pos)' : t.sentiment < -0.08 ? 'var(--neg)' : 'var(--accent-gold)';
+        return `<button class="radar-theme-chip ${active}" data-radar-theme="${escapeHtml(t.name)}" type="button">
+          <span class="radar-theme-dot" style="background:${dotColor}"></span>
+          <span>${escapeHtml(t.name)}</span>
+          <span class="mono">${t.headline_count}</span>
+        </button>`;
+      }),
+    ];
+    themesEl.innerHTML = chips.join('');
+  }
+
+  let items = radar.discoveries || [];
+  if (state.radarGemsOnly) {
+    const gems = items.filter((d) => d.is_hidden_gem);
+    if (gems.length) items = gems;
+  }
+  if (state.radarThemeFilter !== 'all') {
+    items = items.filter((d) => d.theme === state.radarThemeFilter);
+  }
+
+  if (!items.length) {
+    gridEl.innerHTML =
+      '<div class="empty-state">No discoveries match the current filter. Toggle "Hidden gems only" or click "Scan global news".</div>';
+    return;
+  }
+
+  const coreSet = new Set(UNIVERSE.map((u) => u.symbol));
+  const liveDynamicSet = new Set((state.dynamicSymbols || []).map((d) => d.symbol));
+
+  gridEl.innerHTML = items
+    .slice(0, 10)
+    .map((d) => {
+      const sym = d.symbol;
+      const isCore = coreSet.has(sym);
+      const isPromoted = isCore || liveDynamicSet.has(sym) || Boolean(d.promoted_to_live);
+      const dirCls = d.direction === 'SHORT' ? 'short' : 'long';
+      const dirLbl = d.direction === 'SHORT' ? 'Short' : 'Long';
+      const typeLbl =
+        d.discovery_type === 'LLM_CONNECTION'
+          ? 'LLM reasoning'
+          : d.discovery_type === 'DIRECT_NEWS'
+            ? 'Direct news'
+            : `${d.order === 2 ? '2nd-order' : '1st-order'} ripple`;
+      const gemBadge = d.is_hidden_gem ? '<span class="radar-badge gem">Hidden gem</span>' : '';
+      const hlHtml = (d.trigger_headlines || [])
+        .slice(0, 2)
+        .map((h) => `<span>· ${escapeHtml(h)}</span>`)
+        .join('');
+
+      const promoteBtn = isCore
+        ? `<button class="btn btn-sm" data-radar-open-desk="${escapeHtml(sym)}" type="button">${icon('activity', 12)} <span>Open in Desk</span></button>`
+        : isPromoted
+          ? `<button class="btn btn-sm" data-radar-open-desk="${escapeHtml(sym)}" type="button">${icon('check', 12)} <span>Live on Desk</span></button>
+             <button class="btn btn-sm btn-ghost" data-radar-unpromote="${escapeHtml(sym)}" type="button" title="Remove from live pool">${icon('x', 12)}</button>`
+          : `<button class="btn btn-sm" data-radar-promote="${escapeHtml(sym)}" type="button">${icon('plus', 12)} <span>Promote to Desk</span></button>`;
+
+      return `
+        <article class="radar-card">
+          <div class="radar-card-top">
+            <div class="radar-card-identity">
+              <div class="radar-card-title-row">
+                <span class="radar-card-ticker">${escapeHtml(sym)}</span>
+                <span class="radar-badge ${dirCls}">${dirLbl}</span>
+                <span class="radar-badge">${escapeHtml(typeLbl)}</span>
+                ${gemBadge}
+              </div>
+              <span class="radar-card-company" title="${escapeHtml(d.company_name || sym)}">${escapeHtml(d.company_name || sym)} · CIK ${escapeHtml(d.cik || '--')}</span>
+            </div>
+            <div class="radar-conv-box">
+              <div class="radar-conv-val">${Number(d.conviction_score || 0).toFixed(0)} / 100</div>
+              <div class="radar-conv-lbl">Conviction</div>
+            </div>
+          </div>
+
+          <div class="radar-quant-strip">
+            <span>$${Number(d.price || 0).toFixed(2)}</span>
+            <span class="${signClass(d.change_1d_pct)}">1D ${fmtPct(d.change_1d_pct)}</span>
+            <span class="${signClass(d.change_5d_pct)}">5D ${fmtPct(d.change_5d_pct)}</span>
+            <span class="${signClass(d.change_1m_pct)}">1M ${fmtPct(d.change_1m_pct)}</span>
+            <span>Vol ${Number(d.volume_surge || 1).toFixed(2)}x</span>
+          </div>
+
+          <div class="radar-chain-box">
+            <strong>${escapeHtml(d.theme || 'Causal theme')}:</strong> ${escapeHtml(d.causal_chain || '')}
+          </div>
+
+          ${hlHtml ? `<div class="radar-headlines">${hlHtml}</div>` : ''}
+
+          <div class="radar-card-actions">
+            <button class="btn btn-sm btn-primary" data-radar-research="${escapeHtml(sym)}" type="button">
+              ${icon('fileSearch', 12)}
+              <span>Deep research</span>
+            </button>
+            <div style="display:flex;gap:6px;align-items:center;">${promoteBtn}</div>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+}
+
+async function triggerRadarScan() {
+  state.radarLoading = true;
+  const btn = document.getElementById('btn-radar-scan');
+  if (btn) btn.disabled = true;
+  renderRadarPanel();
+  try {
+    const res = await fetch('/api/radar/scan', { method: 'POST' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    state.radar = await res.json();
+    showToast(`All-Seeing Radar scanned ${state.radar.sec_universe_size?.toLocaleString('en-US') || '10,338'} SEC stocks.`, 'success');
+  } catch (err) {
+    showToast(`Radar scan failed: ${err.message}`, 'error');
+  } finally {
+    state.radarLoading = false;
+    if (btn) btn.disabled = false;
+    renderRadarPanel();
+  }
+}
+
+async function promoteRadarSymbol(symbol) {
+  try {
+    const res = await fetch(`/api/radar/promote/${encodeURIComponent(symbol)}`, { method: 'POST' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    showToast(`${symbol} promoted to live trading desk & autonomous pool.`, 'success');
+    await hydrateInitialState();
+  } catch (err) {
+    showToast(`Promote failed: ${err.message}`, 'error');
+  }
+}
+
+async function unpromoteRadarSymbol(symbol) {
+  try {
+    const res = await fetch(`/api/radar/promote/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    showToast(`${symbol} removed from dynamic radar pool.`, 'info');
+    await hydrateInitialState();
+  } catch (err) {
+    showToast(`Remove failed: ${err.message}`, 'error');
+  }
+}
+
 function renderResearchView() {
   renderResearchQuickPills();
+  renderRadarPanel();
   renderResearchScreener();
   renderResearchDossier();
 }
@@ -3088,6 +3309,7 @@ function syncConfigFormsFromState(cfg) {
   setVal('cfg-min-ev', cfg.min_ev_edge_bps);
   setChk('cfg-allow-shorting', cfg.allow_shorting);
   setChk('cfg-extended-hours', cfg.trade_extended_hours ?? true);
+  setChk('cfg-auto-promote', cfg.auto_promote_discoveries ?? true);
   setChk('cfg-trade-closed', cfg.trade_equities_when_closed);
   setChk('cfg-mtf-filter', cfg.mtf_filter_enabled);
   setChk('cfg-partial-tp', cfg.partial_tp_enabled);
@@ -3823,6 +4045,43 @@ function wireEvents() {
     fetchResearchDossier(sym, force);
   });
 
+  // All-Seeing Eye 10,338-Stock Radar controls
+  document.getElementById('btn-radar-scan')?.addEventListener('click', triggerRadarScan);
+  document.getElementById('radar-gems-only')?.addEventListener('change', (e) => {
+    state.radarGemsOnly = Boolean(e.target.checked);
+    renderRadarPanel();
+  });
+  document.getElementById('radar-themes-bar')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-radar-theme]');
+    if (!chip) return;
+    state.radarThemeFilter = chip.dataset.radarTheme || 'all';
+    renderRadarPanel();
+  });
+  document.getElementById('radar-cards-grid')?.addEventListener('click', (e) => {
+    const resBtn = e.target.closest('[data-radar-research]');
+    if (resBtn) {
+      const sym = resBtn.dataset.radarResearch;
+      fetchResearchDossier(sym, false);
+      document.getElementById('research-dossier-container')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    const promBtn = e.target.closest('[data-radar-promote]');
+    if (promBtn) {
+      promoteRadarSymbol(promBtn.dataset.radarPromote);
+      return;
+    }
+    const unpromBtn = e.target.closest('[data-radar-unpromote]');
+    if (unpromBtn) {
+      unpromoteRadarSymbol(unpromBtn.dataset.radarUnpromote);
+      return;
+    }
+    const deskBtn = e.target.closest('[data-radar-open-desk]');
+    if (deskBtn) {
+      selectSymbol(deskBtn.dataset.radarOpenDesk);
+      setActiveView('desk');
+    }
+  });
+
   // Experiment Command Center Actions
   document.getElementById('btn-exp-report-md')?.addEventListener('click', () => {
     downloadExperimentReport('markdown');
@@ -3920,6 +4179,7 @@ function wireEvents() {
       min_ev_edge_bps: Number(document.getElementById('cfg-min-ev')?.value),
       allow_shorting: Boolean(document.getElementById('cfg-allow-shorting')?.checked),
       trade_extended_hours: Boolean(document.getElementById('cfg-extended-hours')?.checked),
+      auto_promote_discoveries: Boolean(document.getElementById('cfg-auto-promote')?.checked),
       trade_equities_when_closed: Boolean(document.getElementById('cfg-trade-closed')?.checked),
       mtf_filter_enabled: Boolean(document.getElementById('cfg-mtf-filter')?.checked),
       partial_tp_enabled: Boolean(document.getElementById('cfg-partial-tp')?.checked),
