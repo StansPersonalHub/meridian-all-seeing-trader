@@ -15,7 +15,7 @@
 <body>
   <div class="terminal-shell">
     <!-- ================================================================
-         TOP TELEMETRY RAIL (56px)
+         TIER 1: PRIMARY NAVIGATION & EXECUTION CONTROL RAIL (52px)
          ================================================================ -->
     <header class="top-rail">
       <div class="rail-left">
@@ -24,8 +24,8 @@
             src="/static/assets/meridian-emblem.jpg"
             alt="Meridian emblem"
             class="brand-emblem"
-            width="30"
-            height="30"
+            width="28"
+            height="28"
           />
           <div class="brand-meta">
             <span class="brand-wordmark">Meridian <span class="paper-only-pill" title="Hardcoded simulated paper-trading mode only — zero real brokerage routing">PAPER ONLY</span></span>
@@ -77,27 +77,9 @@
       </div>
 
       <div class="rail-right">
-        <div class="rail-metrics">
-          <div class="rail-metric">
-            <span class="rail-metric-label">Portfolio NAV</span>
-            <span id="rail-nav" class="rail-metric-value">€5,000.00</span>
-          </div>
-          <div class="rail-metric">
-            <span class="rail-metric-label">Total P&amp;L</span>
-            <span id="rail-total-pnl" class="rail-metric-value">€0.00 (0.00%)</span>
-          </div>
-          <div class="rail-metric">
-            <span class="rail-metric-label">Unrealized</span>
-            <span id="rail-unrealized" class="rail-metric-value">€0.00</span>
-          </div>
-          <div class="rail-metric">
-            <span class="rail-metric-label">Win rate</span>
-            <span id="rail-win-rate" class="rail-metric-value">0.0%</span>
-          </div>
-          <div class="rail-metric rail-metric-risk">
-            <span class="rail-metric-label">Risk</span>
-            <span id="rail-risk-badge" class="risk-badge nominal">Nominal</span>
-          </div>
+        <div class="rail-nav-pill" title="Live simulated portfolio net asset value (EUR)">
+          <span class="rail-nav-pill-label">NAV</span>
+          <span id="rail-nav" class="rail-nav-pill-value">€5,000.00</span>
         </div>
 
         <span class="rail-divider" aria-hidden="true"></span>
@@ -105,7 +87,7 @@
         <div class="rail-controls">
           <button id="btn-auto-toggle" class="auto-switch active" type="button" aria-pressed="true">
             <span class="switch-track"><span class="switch-thumb"></span></span>
-            <span>Auto<span class="auto-trading-word"> trading</span>:</span>
+            <span>Auto:</span>
             <span id="auto-switch-state" class="auto-switch-state">Active</span>
           </button>
           <button id="btn-kill-switch" class="kill-btn" type="button">
@@ -115,6 +97,45 @@
         </div>
       </div>
     </header>
+
+    <!-- ================================================================
+         TIER 2: PORTFOLIO & GLOBAL MACRO TELEMETRY SUB-BAR (32px)
+         ================================================================ -->
+    <div class="telemetry-subbar" aria-label="Portfolio performance and global macro indicators">
+      <div class="subbar-group subbar-portfolio">
+        <div class="subbar-item">
+          <span class="subbar-label">Total P&amp;L</span>
+          <span id="rail-total-pnl" class="subbar-value">€0.00 (0.00%)</span>
+        </div>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <div class="subbar-item">
+          <span class="subbar-label">Unrealized</span>
+          <span id="rail-unrealized" class="subbar-value">€0.00</span>
+        </div>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <div class="subbar-item">
+          <span class="subbar-label">Win rate</span>
+          <span id="rail-win-rate" class="subbar-value">0.0%</span>
+        </div>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <div class="subbar-item">
+          <span class="subbar-label">Risk</span>
+          <span id="rail-risk-badge" class="risk-badge nominal">Nominal</span>
+        </div>
+      </div>
+
+      <div class="subbar-group subbar-macro">
+        <span id="macro-eur-usd" class="subbar-macro-item mono">EUR/USD 1.0800</span>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <span id="macro-vix" class="subbar-macro-item mono">VIX --</span>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <span id="macro-us10y" class="subbar-macro-item mono">10Y --</span>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <span id="macro-oil" class="subbar-macro-item mono">WTI --</span>
+        <span class="subbar-sep" aria-hidden="true"></span>
+        <span id="macro-fng-pill" class="macro-fng-pill neutral mono">F&amp;G -- · Neutral</span>
+      </div>
+    </div>
 
     <!-- ================================================================
          WORKSPACE CONTAINER (Left Sidebar + Main Views)
@@ -144,15 +165,6 @@
               aria-label="Search any of 10,338 SEC public stocks to add to live desk"
             />
             <div id="global-sec-dropdown" class="global-sec-dropdown" hidden></div>
-          </div>
-          <div class="macro-strip" aria-label="Live macro telemetry">
-            <span id="macro-eur-usd" class="macro-fx mono">EUR/USD 1.0800</span>
-            <span id="macro-fng-pill" class="macro-fng-pill neutral mono">F&amp;G -- · Neutral</span>
-          </div>
-          <div id="macro-cross-strip" class="macro-cross-strip mono" aria-label="Live VIX, 10Y yield, oil and gold">
-            <span id="macro-vix">VIX --</span>
-            <span id="macro-us10y">10Y --</span>
-            <span id="macro-oil">WTI --</span>
           </div>
         </div>
 
@@ -552,28 +564,26 @@
              ============================================================== -->
         <section id="view-mind" class="view-panel workspace-view">
           <div class="mind-grid">
-            <!-- Left: Interactive 60fps Oculus Knowledge Graph -->
+            <!-- Left: Interactive 60fps Causal Flow & Knowledge Graph -->
             <div class="panel mind-graph-panel">
               <div class="panel-header mind-graph-header">
                 <div class="panel-title-stack">
                   <span class="panel-title">
                     <span data-icon="network" data-icon-size="15" class="gold"></span>
-                    <span>All-Seeing Eye · Live Knowledge Graph</span>
+                    <span>All-Seeing Eye · Live Causal Map</span>
                   </span>
-                  <span id="mind-graph-stats" class="panel-subtitle">0 nodes · 0 edges · Real-time SQLite Graph-RAG unlimited memory</span>
+                  <span id="mind-graph-stats" class="panel-subtitle">Read left → right: Live news → AI causal connection → Impacted stocks &amp; bias</span>
                 </div>
-                <div class="segmented-pills" id="mind-graph-filters" role="tablist">
-                  <button class="seg-pill active" data-graph-filter="all" type="button">All links</button>
-                  <button class="seg-pill" data-graph-filter="causal" type="button">Causal ripples</button>
-                  <button class="seg-pill" data-graph-filter="news" type="button">News</button>
-                  <button class="seg-pill" data-graph-filter="trades" type="button">Trades</button>
+                <div class="segmented-pills" id="mind-graph-filters" role="tablist" aria-label="Graph layout mode">
+                  <button class="seg-pill active" data-graph-mode="flow" type="button">Causal flow</button>
+                  <button class="seg-pill" data-graph-mode="constellation" type="button">Constellation</button>
                 </div>
               </div>
               <div class="mind-canvas-wrap">
                 <canvas id="mind-graph-canvas"></canvas>
               </div>
               <div id="mind-node-inspector" class="mind-node-inspector">
-                <span class="muted">Hover any node to trace causal connections. Click any stock, theme, or headline node to inspect details or jump directly to Deep Research / Desk.</span>
+                <span class="muted">Hover any News, Theme, or Stock card to spotlight the full chain and see why the AI connected them. Click any stock to open Deep Research or trade on Desk.</span>
               </div>
             </div>
 

@@ -1,27 +1,40 @@
 /**
- * Meridian All-Seeing Eye — Interactive HiDPI Live Knowledge Graph Canvas
- * Renders the real SQLite TemporalMemoryGraph (News -> Themes -> Stocks -> Lessons)
- * in a Swiss-horology concentric astrolabe constellation with animated causal pulses,
- * hover spotlighting, and click-to-inspect node selection.
+ * Meridian All-Seeing Eye — Intuitive Causal Flow & Knowledge Graph Canvas
+ *
+ * Default Mode ("flow"): Crystal-clear 3-column Left-to-Right Causal Pipeline:
+ *   Column 1: Live News & Catalysts  --->  Column 2: AI Causal Connection  --->  Column 3: Stocks & Action
+ * Zero overlapping labels, 100% readable in 1 second, hover any item to spotlight the
+ * full reasoning chain + read "Why the AI connected this".
+ *
+ * Secondary Mode ("constellation"): Concentric horology overview of the full SQLite Graph.
  */
 
 export class OculusGraphCanvas {
-  constructor(canvas, onSelectNode) {
+  constructor(canvas, onSelectNode, onHoverChain) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.onSelectNode = onSelectNode || (() => {});
+    this.onHoverChain = onHoverChain || (() => {});
     this.topology = { nodes: [], edges: [] };
+    this.radar = null;
     this.signals = {};
     this.dynamicSet = new Set();
-    this.filter = 'all';
-    this.layoutNodes = [];
-    this.layoutById = new Map();
-    this.layoutEdges = [];
+    this.mode = 'flow'; // 'flow' | 'constellation'
+    this.filter = 'all'; // 'all' | 'causal' | 'news' | 'trades'
+
+    this.flowNodes = [];
+    this.flowEdges = [];
+    this.flowById = new Map();
+
+    this.orbNodes = [];
+    this.orbEdges = [];
+    this.orbById = new Map();
+
     this.hoveredId = null;
     this.selectedId = null;
     this.width = 0;
     this.height = 0;
-    this.dpr = window.devicePixelRatio || 1;
+    this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this._raf = null;
     this._t = 0;
     this._visible = false;
@@ -49,15 +62,26 @@ export class OculusGraphCanvas {
     }
   }
 
+  setMode(mode) {
+    this.mode = mode === 'constellation' ? 'constellation' : 'flow';
+    this.hoveredId = null;
+    this._computeLayout();
+    this.draw();
+  }
+
   setFilter(filterMode) {
     this.filter = filterMode || 'all';
     this._computeLayout();
+    this.draw();
   }
 
-  updateData(topology, signals = {}, dynamicSymbols = []) {
+  updateData(topology, signals = {}, dynamicSymbols = [], radar = null) {
     this.topology = topology && Array.isArray(topology.nodes) ? topology : { nodes: [], edges: [] };
     this.signals = signals || {};
     this.dynamicSet = new Set((dynamicSymbols || []).map((d) => d.symbol));
+    if (radar && Array.isArray(radar.discoveries)) {
+      this.radar = radar;
+    }
     this._computeLayout();
   }
 
@@ -65,8 +89,8 @@ export class OculusGraphCanvas {
     const rect = this.canvas.parentElement
       ? this.canvas.parentElement.getBoundingClientRect()
       : this.canvas.getBoundingClientRect();
-    const w = Math.max(320, Math.floor(rect.width));
-    const h = Math.max(380, Math.floor(rect.height || 490));
+    const w = Math.max(360, Math.floor(rect.width));
+    const h = Math.max(420, Math.floor(rect.height || 520));
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.width = w;
     this.height = h;
@@ -82,13 +106,23 @@ export class OculusGraphCanvas {
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
       const hit = this._hitTest(x, y);
-      this.hoveredId = hit ? hit.id : null;
-      this.canvas.style.cursor = hit ? 'pointer' : 'default';
+      const nextId = hit ? hit.id : null;
+      if (nextId !== this.hoveredId) {
+        this.hoveredId = nextId;
+        this.canvas.style.cursor = hit ? 'pointer' : 'default';
+        if (hit && !this.selectedId) {
+          const { neighbors, edges } = this._getChainFor(hit.id);
+          this.onHoverChain(hit, neighbors, edges);
+        } else if (!hit && !this.selectedId) {
+          this.onHoverChain(null, [], []);
+        }
+      }
     });
 
     this.canvas.addEventListener('mouseleave', () => {
       this.hoveredId = null;
       this.canvas.style.cursor = 'default';
+      if (!this.selectedId) this.onHoverChain(null, [], []);
     });
 
     this.canvas.addEventListener('click', (e) => {
@@ -98,30 +132,51 @@ export class OculusGraphCanvas {
       const hit = this._hitTest(x, y);
       this.selectedId = hit ? hit.id : null;
       if (hit) {
-        const connectedEdges = this.layoutEdges.filter((ed) => ed.src === hit.id || ed.dst === hit.id);
-        const neighborIds = new Set();
-        for (const ed of connectedEdges) {
-          neighborIds.add(ed.src === hit.id ? ed.dst : ed.src);
-        }
-        const neighbors = [...neighborIds]
-          .map((id) => this.layoutById.get(id))
-          .filter(Boolean);
-        this.onSelectNode(hit, neighbors, connectedEdges);
+        const { neighbors, edges } = this._getChainFor(hit.id);
+        this.onSelectNode(hit, neighbors, edges);
       } else {
         this.onSelectNode(null, [], []);
       }
     });
   }
 
+  _getChainFor(nodeId) {
+    const edgesList = this.mode === 'flow' ? this.flowEdges : this.orbEdges;
+    const map = this.mode === 'flow' ? this.flowById : this.orbById;
+    const connected = edgesList.filter((e) => e.src === nodeId || e.dst === nodeId);
+    const ids = new Set([nodeId]);
+    for (const e of connected) {
+      ids.add(e.src);
+      ids.add(e.dst);
+    }
+    // Also follow 2nd hop in flow mode so hovering a News card highlights Theme -> Stock and vice versa!
+    if (this.mode === 'flow') {
+      const secondHop = edgesList.filter((e) => ids.has(e.src) || ids.has(e.dst));
+      for (const e of secondHop) {
+        ids.add(e.src);
+        ids.add(e.dst);
+      }
+      const neighbors = [...ids].filter((id) => id !== nodeId).map((id) => map.get(id)).filter(Boolean);
+      return { neighbors, edges: secondHop, chainIds: ids };
+    }
+    const neighbors = [...ids].filter((id) => id !== nodeId).map((id) => map.get(id)).filter(Boolean);
+    return { neighbors, edges: connected, chainIds: ids };
+  }
+
   _hitTest(x, y) {
+    if (this.mode === 'flow') {
+      for (const n of this.flowNodes) {
+        if (x >= n.x && x <= n.x + n.w && y >= n.y && y <= n.y + n.h) {
+          return n;
+        }
+      }
+      return null;
+    }
     let best = null;
     let bestDist = Infinity;
-    for (const n of this.layoutNodes) {
-      const dx = x - n.x;
-      const dy = y - n.y;
-      const dist = Math.hypot(dx, dy);
-      const hitR = Math.max(13, n.r + 6);
-      if (dist <= hitR && dist < bestDist) {
+    for (const n of this.orbNodes) {
+      const dist = Math.hypot(x - n.x, y - n.y);
+      if (dist <= Math.max(13, n.r + 6) && dist < bestDist) {
         best = n;
         bestDist = dist;
       }
@@ -130,145 +185,296 @@ export class OculusGraphCanvas {
   }
 
   _computeLayout() {
+    this._computeFlowLayout();
+    this._computeConstellationLayout();
+  }
+
+  _computeFlowLayout() {
     const W = this.width || 720;
-    const H = this.height || 490;
+    const H = this.height || 520;
+    const padX = 16;
+    const topY = 48;
+    const botPad = 34;
+    const usableH = Math.max(240, H - topY - botPad);
+
+    // 3 balanced columns with generous curved-edge gutters between them
+    const col1W = Math.floor(W * 0.30);
+    const col2W = Math.floor(W * 0.25);
+    const col3W = Math.floor(W * 0.27);
+    const gap = Math.max(22, Math.floor((W - padX * 2 - col1W - col2W - col3W) / 2));
+
+    const col1X = padX;
+    const col2X = col1X + col1W + gap;
+    const col3X = col2X + col2W + gap;
+
+    // Build causal triples strictly from live Radar discoveries + Knowledge Graph fallback
+    const discoveries = (this.radar && Array.isArray(this.radar.discoveries))
+      ? this.radar.discoveries.slice(0, 8)
+      : [];
+
+    const newsList = [];
+    const newsMap = new Map();
+    const themeList = [];
+    const themeMap = new Map();
+    const stockList = [];
+    const stockMap = new Map();
+    const edges = [];
+
+    for (const d of discoveries) {
+      const sym = d.symbol;
+      const themeName = d.theme || 'Market Catalyst';
+      const headline = (d.trigger_headlines && d.trigger_headlines[0]) || `${sym} flagged by ${themeName}`;
+
+      const newsKey = `flow_news:${headline.slice(0, 64)}`;
+      if (!newsMap.has(newsKey) && newsList.length < 7) {
+        const item = {
+          id: newsKey,
+          type: 'NewsEvent',
+          label: headline,
+          shortLabel: headline,
+          direction: d.direction,
+          why: d.causal_chain || '',
+          col: 0,
+        };
+        newsMap.set(newsKey, item);
+        newsList.push(item);
+      }
+
+      const themeKey = `flow_theme:${themeName}`;
+      if (!themeMap.has(themeKey) && themeList.length < 6) {
+        const cleanTheme = themeName
+          .replace(/^Breaking News\s*\(/i, 'News: ')
+          .replace(/\)$/, '')
+          .trim();
+        const item = {
+          id: themeKey,
+          type: 'Theme',
+          label: themeName,
+          shortLabel: cleanTheme,
+          direction: d.direction,
+          why: d.causal_chain || '',
+          col: 1,
+        };
+        themeMap.set(themeKey, item);
+        themeList.push(item);
+      }
+
+      const stockKey = `flow_sym:${sym}`;
+      if (!stockMap.has(stockKey) && stockList.length < 8) {
+        const item = {
+          id: stockKey,
+          type: 'Symbol',
+          label: sym,
+          company: d.company_name || sym,
+          direction: d.direction || 'LONG',
+          conviction: Number(d.conviction_score || 0),
+          price: Number(d.price || 0),
+          chg1d: Number(d.change_1d_pct || 0),
+          isGem: Boolean(d.is_hidden_gem),
+          isPromoted: Boolean(d.promoted_to_live || this.dynamicSet.has(sym)),
+          why: d.causal_chain || '',
+          theme: themeName,
+          col: 2,
+        };
+        stockMap.set(stockKey, item);
+        stockList.push(item);
+      }
+
+      if (newsMap.has(newsKey) && themeMap.has(themeKey)) {
+        edges.push({
+          src: newsKey,
+          dst: themeKey,
+          rel: 'NEWS_TO_THEME',
+          direction: d.direction || 'LONG',
+        });
+      }
+      if (themeMap.has(themeKey) && stockMap.has(stockKey)) {
+        edges.push({
+          src: themeKey,
+          dst: stockKey,
+          rel: 'CAUSAL_RIPPLE',
+          direction: d.direction || 'LONG',
+        });
+      }
+    }
+
+    // Fallback to raw SQLite graph nodes if radar hasn't populated yet
+    if (!stockList.length && (this.topology.nodes || []).length) {
+      const syms = this.topology.nodes.filter((n) => n.type === 'Symbol').slice(0, 7);
+      const thms = this.topology.nodes.filter((n) => n.type === 'Theme' || n.type === 'Catalyst').slice(0, 5);
+      const nws = this.topology.nodes.filter((n) => n.type === 'NewsEvent').slice(0, 6);
+      nws.forEach((n) => {
+        const o = { id: n.id, type: 'NewsEvent', label: n.label, shortLabel: n.label, direction: 'LONG', why: '', col: 0 };
+        newsList.push(o);
+      });
+      thms.forEach((n) => {
+        const o = { id: n.id, type: 'Theme', label: n.label, shortLabel: n.label, direction: 'LONG', why: '', col: 1 };
+        themeList.push(o);
+      });
+      syms.forEach((n) => {
+        const sig = this.signals[n.label];
+        const o = {
+          id: n.id,
+          type: 'Symbol',
+          label: n.label,
+          company: n.props?.company_name || n.label,
+          direction: sig && sig.composite_score < 0 ? 'SHORT' : 'LONG',
+          conviction: sig ? Math.min(99, Math.round(Math.abs(sig.composite_score) * 2)) : 50,
+          price: 0,
+          chg1d: 0,
+          isGem: this.dynamicSet.has(n.label),
+          isPromoted: this.dynamicSet.has(n.label),
+          why: sig?.rationale || 'Tracked in live Temporal Knowledge Graph',
+          col: 2,
+        };
+        stockList.push(o);
+      });
+      for (const e of this.topology.edges || []) {
+        edges.push({ src: e.src, dst: e.dst, rel: e.rel, direction: 'LONG' });
+      }
+    }
+
+    // Deduplicate edges
+    const seenEdge = new Set();
+    const uniqueEdges = [];
+    for (const e of edges) {
+      const k = `${e.src}->${e.dst}`;
+      if (!seenEdge.has(k)) {
+        seenEdge.add(k);
+        uniqueEdges.push(e);
+      }
+    }
+
+    const placeColumn = (items, colX, colW, cardH) => {
+      const n = items.length;
+      if (!n) return;
+      const totalCardsH = n * cardH;
+      const vGap = n > 1 ? Math.min(14, Math.max(6, (usableH - totalCardsH) / (n - 1))) : 0;
+      const blockH = totalCardsH + Math.max(0, n - 1) * vGap;
+      const startY = topY + Math.max(0, (usableH - blockH) * 0.5);
+      for (let i = 0; i < n; i++) {
+        items[i].x = colX;
+        items[i].y = startY + i * (cardH + vGap);
+        items[i].w = colW;
+        items[i].h = cardH;
+      }
+    };
+
+    placeColumn(newsList, col1X, col1W, 52);
+    placeColumn(themeList, col2X, col2W, 44);
+    placeColumn(stockList, col3X, col3W, 48);
+
+    const allNodes = [...newsList, ...themeList, ...stockList];
+    const byId = new Map(allNodes.map((n) => [n.id, n]));
+
+    this.flowNodes = allNodes;
+    this.flowById = byId;
+    this.flowEdges = uniqueEdges.filter((e) => byId.has(e.src) && byId.has(e.dst));
+    this._flowCols = [
+      { x: col1X, w: col1W, title: '1. Live news & catalysts' },
+      { x: col2X, w: col2W, title: '2. AI causal connection' },
+      { x: col3X, w: col3W, title: '3. Impacted stocks & bias' },
+    ];
+  }
+
+  _computeConstellationLayout() {
+    const W = this.width || 720;
+    const H = this.height || 520;
     const cx = W * 0.5;
     const cy = H * 0.5;
     const minDim = Math.min(W, H);
 
     const rawNodes = this.topology.nodes || [];
     const rawEdges = this.topology.edges || [];
-
-    // Filter edges by mode
-    let edges = rawEdges;
-    if (this.filter === 'causal') {
-      edges = rawEdges.filter((e) => e.rel === 'CAUSAL_RIPPLE');
-    } else if (this.filter === 'news') {
-      edges = rawEdges.filter((e) => e.rel === 'AFFECTS' || e.rel === 'CATEGORY');
-    } else if (this.filter === 'trades') {
-      edges = rawEdges.filter((e) =>
-        ['ON_SYMBOL', 'IN_REGIME', 'DRIVEN_BY', 'APPLIES_TO'].includes(e.rel)
-      );
-    }
-
-    const activeIds = new Set();
-    for (const e of edges) {
-      activeIds.add(e.src);
-      activeIds.add(e.dst);
-    }
-
-    const filteredNodes =
-      this.filter === 'all'
-        ? rawNodes
-        : rawNodes.filter((n) => activeIds.has(n.id));
-
-    // Group nodes into semantic concentric rings
-    const themes = filteredNodes.filter((n) => n.type === 'Theme' || n.type === 'Catalyst').slice(0, 12);
-    const symbols = filteredNodes.filter((n) => n.type === 'Symbol').slice(0, 22);
-    const lessons = filteredNodes
-      .filter((n) => n.type === 'Lesson' || n.type === 'TradeEpisode' || n.type === 'Regime')
-      .slice(0, 14);
-    const news = filteredNodes.filter((n) => n.type === 'NewsEvent').slice(0, 20);
+    const themes = rawNodes.filter((n) => n.type === 'Theme' || n.type === 'Catalyst').slice(0, 8);
+    const symbols = rawNodes.filter((n) => n.type === 'Symbol').slice(0, 18);
+    const outer = rawNodes.filter((n) => n.type === 'Lesson' || n.type === 'TradeEpisode' || n.type === 'NewsEvent').slice(0, 18);
 
     const placed = [];
     const byId = new Map();
 
-    // Center Oculus Core
     const core = {
       id: '__oculus__',
       type: 'Core',
-      label: 'Meridian Oculus',
-      props: { total_nodes: this.topology.total_nodes || rawNodes.length, total_edges: this.topology.total_edges || rawEdges.length },
+      label: 'OCULUS',
       x: cx,
       y: cy,
-      r: 22,
+      r: 20,
       color: '#D4A853',
-      ring: 0,
     };
     placed.push(core);
     byId.set(core.id, core);
 
-    const placeRing = (items, radiusX, radiusY, baseRadius, angleOffset, colorFn) => {
-      const count = items.length;
-      if (!count) return;
-      for (let i = 0; i < count; i++) {
-        const item = items[i];
-        const angle = angleOffset + (i / count) * Math.PI * 2;
-        const x = cx + Math.cos(angle) * radiusX;
-        const y = cy + Math.sin(angle) * radiusY;
-        const degBoost = Math.min(5, (item.degree || 0) * 0.65);
+    const placeRing = (items, rx, ry, rBase, offset, colorFn) => {
+      const c = items.length;
+      if (!c) return;
+      for (let i = 0; i < c; i++) {
+        const ang = offset + (i / c) * Math.PI * 2;
         const node = {
-          ...item,
-          x,
-          y,
-          angle,
-          r: baseRadius + degBoost,
-          color: colorFn(item),
+          ...items[i],
+          x: cx + Math.cos(ang) * rx,
+          y: cy + Math.sin(ang) * ry,
+          r: rBase,
+          color: colorFn(items[i]),
         };
         placed.push(node);
         byId.set(node.id, node);
       }
     };
 
-    const rx1 = minDim * 0.21;
-    const ry1 = minDim * 0.21;
-    const rx2 = Math.min(W * 0.36, minDim * 0.37);
-    const ry2 = minDim * 0.35;
-    const rx3 = Math.min(W * 0.45, minDim * 0.46);
-    const ry3 = minDim * 0.44;
-
-    placeRing(themes, rx1, ry1, 8.5, -Math.PI / 2, (n) =>
-      n.type === 'Theme' ? '#D4A853' : '#9AA4B2'
-    );
-
-    placeRing(symbols, rx2, ry2, 9.5, -Math.PI / 2 + 0.24, (n) => {
-      const sym = n.label;
-      const sig = this.signals[sym];
+    placeRing(themes, minDim * 0.21, minDim * 0.21, 8, -Math.PI / 2, () => '#D4A853');
+    placeRing(symbols, Math.min(W * 0.36, minDim * 0.37), minDim * 0.35, 9, -Math.PI / 2 + 0.2, (n) => {
+      const sig = this.signals[n.label];
       if (sig && sig.composite_score > 10) return '#2EB872';
       if (sig && sig.composite_score < -10) return '#E05252';
-      if (this.dynamicSet.has(sym)) return '#D4A853';
-      return '#C7CED9';
+      return this.dynamicSet.has(n.label) ? '#D4A853' : '#C7CED9';
     });
+    placeRing(outer, Math.min(W * 0.45, minDim * 0.45), minDim * 0.44, 5, -Math.PI / 2 + 0.1, (n) =>
+      n.type === 'Lesson' ? '#D4A853' : '#6B7485'
+    );
 
-    const outerItems = [...lessons, ...news].slice(0, 26);
-    placeRing(outerItems, rx3, ry3, 5.5, -Math.PI / 2 + 0.12, (n) => {
-      if (n.type === 'Lesson') return '#D4A853';
-      if (n.type === 'TradeEpisode') return n.props?.won ? '#2EB872' : '#E05252';
-      if (n.type === 'NewsEvent') {
-        const s = Number(n.props?.sentiment || 0);
-        if (s > 0.12) return '#2EB872';
-        if (s < -0.12) return '#E05252';
-      }
-      return '#6B7485';
-    });
-
-    // Build visible edges + core-to-theme anchor spokes
-    const visibleEdges = [];
-    for (const t of themes) {
-      visibleEdges.push({
-        src: '__oculus__',
-        dst: t.id,
-        rel: 'OCULUS_LINK',
-        weight: 0.7,
-        isAnchor: true,
-      });
-    }
-    for (const e of edges) {
-      if (byId.has(e.src) && byId.has(e.dst)) {
-        visibleEdges.push(e);
-      }
+    const visibleEdges = themes.map((t) => ({ src: '__oculus__', dst: t.id, rel: 'OCULUS_LINK', isAnchor: true }));
+    for (const e of rawEdges) {
+      if (byId.has(e.src) && byId.has(e.dst)) visibleEdges.push(e);
     }
 
-    this.layoutNodes = placed;
-    this.layoutById = byId;
-    this.layoutEdges = visibleEdges;
+    this.orbNodes = placed;
+    this.orbById = byId;
+    this.orbEdges = visibleEdges;
   }
 
   _loop() {
     if (!this._visible) return;
-    this._t += 0.012;
+    this._t += 0.011;
     this.draw();
     this._raf = requestAnimationFrame(() => this._loop());
+  }
+
+  _roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
+  _truncateText(ctx, text, maxWidth) {
+    if (!text) return '';
+    if (ctx.measureText(text).width <= maxWidth) return text;
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ctx.measureText(text.slice(0, mid) + '…').width <= maxWidth) lo = mid;
+      else hi = mid - 1;
+    }
+    return text.slice(0, Math.max(1, lo)) + '…';
   }
 
   draw() {
@@ -279,222 +485,269 @@ export class OculusGraphCanvas {
 
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
-
-    // 1. Matte obsidian canvas backdrop
     ctx.fillStyle = '#0A0B0D';
     ctx.fillRect(0, 0, W, H);
 
-    const cx = W * 0.5;
-    const cy = H * 0.5;
-    const minDim = Math.min(W, H);
+    if (this.mode === 'flow') {
+      this._drawFlow(ctx, W, H);
+    } else {
+      this._drawConstellation(ctx, W, H);
+    }
+    ctx.restore();
+  }
 
-    // 2. Subtle Swiss-horology concentric astrolabe rings
-    const rings = [minDim * 0.21, minDim * 0.35, minDim * 0.44];
-    ctx.lineWidth = 1;
-    for (let i = 0; i < rings.length; i++) {
+  _drawFlow(ctx, W, H) {
+    // 1. Column step headers at top
+    const cols = this._flowCols || [];
+    ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    for (let i = 0; i < cols.length; i++) {
+      const c = cols[i];
+      ctx.fillStyle = i === 1 ? '#D4A853' : '#9CA3AF';
+      ctx.fillText(c.title, c.x + 2, 22);
+      // Subtle hairline underline under column header
       ctx.beginPath();
-      ctx.strokeStyle = i === 0 ? 'rgba(212, 168, 83, 0.10)' : 'rgba(255, 255, 255, 0.045)';
-      ctx.setLineDash(i === 2 ? [3, 6] : []);
-      ctx.ellipse(
-        cx,
-        cy,
-        i === 0 ? minDim * 0.21 : i === 1 ? Math.min(W * 0.36, minDim * 0.37) : Math.min(W * 0.45, minDim * 0.46),
-        rings[i],
-        0,
-        0,
-        Math.PI * 2
-      );
+      ctx.moveTo(c.x, 34);
+      ctx.lineTo(c.x + c.w, 34);
+      ctx.strokeStyle = i === 1 ? 'rgba(212, 168, 83, 0.25)' : 'rgba(255, 255, 255, 0.07)';
+      ctx.lineWidth = 1;
       ctx.stroke();
     }
-    ctx.setLineDash([]);
 
-    // Active spotlight set
-    const focusId = this.hoveredId || this.selectedId;
-    const focusNeighbors = new Set();
-    if (focusId) {
-      focusNeighbors.add(focusId);
-      for (const e of this.layoutEdges) {
-        if (e.src === focusId) focusNeighbors.add(e.dst);
-        if (e.dst === focusId) focusNeighbors.add(e.src);
-      }
+    if (!this.flowNodes.length) {
+      ctx.fillStyle = '#646B78';
+      ctx.font = '400 12.5px "IBM Plex Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Scanning live global news wires and 10,338 SEC companies to map causal chains...', W * 0.5, H * 0.5);
+      return;
     }
 
-    // 3. Draw curved causal edges + animated light pulses
-    for (let idx = 0; idx < this.layoutEdges.length; idx++) {
-      const e = this.layoutEdges[idx];
-      const a = this.layoutById.get(e.src);
-      const b = this.layoutById.get(e.dst);
+    const focusId = this.hoveredId || this.selectedId;
+    const focusChain = focusId ? this._getChainFor(focusId).chainIds : null;
+
+    // 2. Draw Left -> Right smooth S-curve Bézier causal connectors + directional pulses
+    for (let idx = 0; idx < this.flowEdges.length; idx++) {
+      const e = this.flowEdges[idx];
+      const a = this.flowById.get(e.src);
+      const b = this.flowById.get(e.dst);
       if (!a || !b) continue;
 
-      const isFocused = !focusId || e.src === focusId || e.dst === focusId;
-      const isCausal = e.rel === 'CAUSAL_RIPPLE';
-      const isNews = e.rel === 'AFFECTS';
-      const isTrade = e.rel === 'ON_SYMBOL' || e.rel === 'APPLIES_TO';
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h * 0.5;
+      const x2 = b.x;
+      const y2 = b.y + b.h * 0.5;
+      const cpx = (x1 + x2) * 0.5;
 
-      // Slight curvature toward center for architectural clarity
-      const mx = (a.x + b.x) * 0.5 + (cx - (a.x + b.x) * 0.5) * 0.14;
-      const my = (a.y + b.y) * 0.5 + (cy - (a.y + b.y) * 0.5) * 0.14;
+      const isFocused = !focusChain || (focusChain.has(e.src) && focusChain.has(e.dst));
+      const isShort = e.direction === 'SHORT';
+      const isRipple = e.rel === 'CAUSAL_RIPPLE';
 
-      let stroke = 'rgba(255, 255, 255, 0.08)';
-      if (isCausal) stroke = isFocused ? 'rgba(212, 168, 83, 0.44)' : 'rgba(212, 168, 83, 0.07)';
-      else if (isTrade) stroke = isFocused ? 'rgba(46, 184, 114, 0.48)' : 'rgba(46, 184, 114, 0.08)';
-      else if (isNews) stroke = isFocused ? 'rgba(156, 163, 175, 0.24)' : 'rgba(156, 163, 175, 0.04)';
-      else if (e.isAnchor) stroke = isFocused ? 'rgba(212, 168, 83, 0.18)' : 'rgba(212, 168, 83, 0.04)';
-      else if (!isFocused) stroke = 'rgba(255, 255, 255, 0.025)';
+      let stroke = 'rgba(255, 255, 255, 0.12)';
+      if (isRipple) {
+        stroke = isShort
+          ? isFocused ? 'rgba(224, 82, 82, 0.55)' : 'rgba(224, 82, 82, 0.09)'
+          : isFocused ? 'rgba(46, 184, 114, 0.55)' : 'rgba(46, 184, 114, 0.09)';
+      } else {
+        stroke = isFocused ? 'rgba(212, 168, 83, 0.45)' : 'rgba(212, 168, 83, 0.08)';
+      }
 
       ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.quadraticCurveTo(mx, my, b.x, b.y);
+      ctx.moveTo(x1, y1);
+      ctx.bezierCurveTo(cpx, y1, cpx, y2, x2, y2);
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = isFocused && (isCausal || isTrade) ? 1.5 : 1;
+      ctx.lineWidth = isFocused ? 1.6 : 1;
       ctx.stroke();
 
-      // Animated subtle light pulse along active causal & news edges
-      if (isFocused && (isCausal || isTrade || (isNews && idx % 2 === 0))) {
-        const speed = isCausal ? 0.42 : 0.28;
-        const p = (this._t * speed + idx * 0.17) % 1;
-        const inv = 1 - p;
-        const px = inv * inv * a.x + 2 * inv * p * mx + p * p * b.x;
-        const py = inv * inv * a.y + 2 * inv * p * my + p * p * b.y;
+      // Subtle directional light bead flowing strictly LEFT -> RIGHT
+      if (isFocused) {
+        const p = (this._t * 0.45 + idx * 0.19) % 1;
+        const u = 1 - p;
+        const px = u * u * u * x1 + 3 * u * u * p * cpx + 3 * u * p * p * cpx + p * p * p * x2;
+        const py = u * u * u * y1 + 3 * u * u * p * y1 + 3 * u * p * p * y2 + p * p * p * y2;
         ctx.beginPath();
-        ctx.arc(px, py, isCausal ? 2.4 : 1.9, 0, Math.PI * 2);
-        ctx.fillStyle = isCausal ? '#E5BF6E' : isTrade ? '#2EB872' : '#9CA3AF';
+        ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = isRipple ? (isShort ? '#E05252' : '#2EB872') : '#E5BF6E';
         ctx.fill();
       }
     }
 
-    // 4. Draw nodes & crisp labels
-    ctx.textBaseline = 'middle';
-    for (const n of this.layoutNodes) {
-      const isFocused = !focusId || focusNeighbors.has(n.id);
+    // 3. Draw crisp readable pill cards in all 3 columns
+    for (const n of this.flowNodes) {
+      const isFocused = !focusChain || focusChain.has(n.id);
       const isDirect = n.id === this.hoveredId || n.id === this.selectedId;
-      const alpha = isFocused ? 1.0 : 0.18;
 
       ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = isFocused ? 1.0 : 0.22;
 
-      if (n.type === 'Core') {
-        // Precision Swiss astrolabe core ring
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, n.r + 5, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(212, 168, 83, 0.30)';
+      this._roundRect(ctx, n.x, n.y, n.w, n.h, 8);
+      if (n.col === 1) {
+        // Column 2: Gold Causal Connection Bridge
+        ctx.fillStyle = isDirect ? '#221E15' : '#171512';
+        ctx.fill();
+        ctx.strokeStyle = isDirect ? '#E5BF6E' : 'rgba(212, 168, 83, 0.36)';
+        ctx.lineWidth = isDirect ? 1.4 : 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#E5BF6E';
+        ctx.font = '600 11px "IBM Plex Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(this._truncateText(ctx, n.shortLabel, n.w - 20), n.x + 10, n.y + n.h * 0.5);
+      } else if (n.col === 0) {
+        // Column 1: Live News Headline Card (2 wrapped lines)
+        ctx.fillStyle = isDirect ? '#1A1F29' : '#12151B';
+        ctx.fill();
+        ctx.strokeStyle = isDirect ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.08)';
         ctx.lineWidth = 1;
         ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-        ctx.fillStyle = '#14171E';
-        ctx.fill();
-        ctx.strokeStyle = '#D4A853';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+        // Subtle left sentiment bar
+        ctx.fillStyle = n.direction === 'SHORT' ? '#E05252' : '#2EB872';
+        ctx.fillRect(n.x, n.y + 8, 2.5, n.h - 16);
 
-        // Inner aperture dot
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, 5, 0, Math.PI * 2);
-        ctx.fillStyle = '#D4A853';
-        ctx.fill();
+        ctx.fillStyle = '#DCE1E8';
+        ctx.font = '400 10.5px "IBM Plex Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        const maxW = n.w - 18;
+        const words = String(n.label || '').split(' ');
+        let line1 = '';
+        let line2 = '';
+        for (const word of words) {
+          const test = line1 ? `${line1} ${word}` : word;
+          if (!line2 && ctx.measureText(test).width <= maxW) {
+            line1 = test;
+          } else {
+            line2 = line2 ? `${line2} ${word}` : word;
+          }
+        }
+        if (line2) {
+          ctx.fillText(line1, n.x + 10, n.y + n.h * 0.34);
+          ctx.fillStyle = '#9CA3AF';
+          ctx.fillText(this._truncateText(ctx, line2, maxW), n.x + 10, n.y + n.h * 0.68);
+        } else {
+          ctx.fillText(this._truncateText(ctx, line1, maxW), n.x + 10, n.y + n.h * 0.5);
+        }
       } else {
-        // Promoted hidden-gem gold halo ring
-        if (n.type === 'Symbol' && this.dynamicSet.has(n.label)) {
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, n.r + 4, 0, Math.PI * 2);
-          ctx.strokeStyle = 'rgba(212, 168, 83, 0.65)';
-          ctx.lineWidth = 1.25;
-          ctx.stroke();
-        }
-        if (isDirect) {
-          ctx.beginPath();
-          ctx.arc(n.x, n.y, n.r + 6, 0, Math.PI * 2);
-          ctx.strokeStyle = '#F1F3F5';
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        }
-        ctx.beginPath();
-        ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
-        ctx.fillStyle = n.type === 'Symbol' ? '#141821' : n.color;
+        // Column 3: Impacted Stock & Action Card
+        const isShort = n.direction === 'SHORT';
+        ctx.fillStyle = isDirect ? '#1D222D' : '#13161D';
         ctx.fill();
-        ctx.strokeStyle = n.color;
-        ctx.lineWidth = n.type === 'Symbol' ? 2 : 1;
+        ctx.strokeStyle = isDirect
+          ? '#F1F3F5'
+          : n.isGem
+            ? 'rgba(212, 168, 83, 0.42)'
+            : 'rgba(255, 255, 255, 0.10)';
+        ctx.lineWidth = isDirect ? 1.4 : 1;
         ctx.stroke();
-      }
 
-      // Crisp labels for Symbols, Themes, Lessons, and hovered nodes
-      const showLabel =
-        n.type === 'Core' ||
-        n.type === 'Symbol' ||
-        n.type === 'Theme' ||
-        n.type === 'Lesson' ||
-        isDirect ||
-        (focusId && isFocused && n.type !== 'NewsEvent');
+        // Top row: Ticker + Direction badge + Conviction
+        ctx.textBaseline = 'middle';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#F1F3F5';
+        ctx.font = '600 12px "IBM Plex Mono", monospace';
+        ctx.fillText(n.label, n.x + 10, n.y + 15);
 
-      if (showLabel) {
-        let rawText = String(n.label || '');
-        if (n.type === 'Theme') {
-          rawText = rawText
-            .replace(/^Breaking News\s*\(/i, 'News: ')
-            .replace(/\)$/, '')
-            .replace(/& Enterprise Zero-Trust/i, '')
-            .replace(/, Private Credit & FinTech/i, '')
-            .trim();
-        }
-        const text =
-          n.type === 'Core'
-            ? 'OCULUS'
-            : n.type === 'NewsEvent'
-              ? rawText.slice(0, 32) + (rawText.length > 32 ? '…' : '')
-              : n.type === 'Theme'
-                ? rawText.length > 15
-                  ? rawText.slice(0, 14) + '…'
-                  : rawText
-                : rawText.length > 18
-                  ? rawText.slice(0, 17) + '…'
-                  : rawText;
-
-        ctx.font =
-          n.type === 'Symbol' || n.type === 'Core'
-            ? '600 10.5px "IBM Plex Mono", monospace'
-            : '500 10px "IBM Plex Sans", sans-serif';
+        const dirText = isShort ? 'SHORT' : 'LONG';
+        const tkW = ctx.measureText(n.label).width;
+        ctx.fillStyle = isShort ? 'rgba(224,82,82,0.18)' : 'rgba(46,184,114,0.18)';
+        this._roundRect(ctx, n.x + 16 + tkW, n.y + 8, 42, 14, 4);
+        ctx.fill();
+        ctx.fillStyle = isShort ? '#E05252' : '#2EB872';
+        ctx.font = '600 9px "IBM Plex Mono", monospace';
         ctx.textAlign = 'center';
-        const ly = n.type === 'Core' ? n.y + n.r + 14 : n.y + n.r + 11;
+        ctx.fillText(dirText, n.x + 16 + tkW + 21, n.y + 15);
 
-        // Quiet dark backing pill for readability
-        const tw = ctx.measureText(text).width + 8;
-        ctx.fillStyle = 'rgba(10, 11, 13, 0.82)';
-        ctx.fillRect(n.x - tw * 0.5, ly - 7, tw, 14);
-        ctx.fillStyle =
-          n.type === 'Theme' || n.type === 'Core'
-            ? '#E5BF6E'
-            : n.type === 'Symbol'
-              ? '#F1F3F5'
-              : '#9CA3AF';
-        ctx.fillText(text, n.x, ly);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#D4A853';
+        ctx.font = '600 10.5px "IBM Plex Mono", monospace';
+        ctx.fillText(`${Math.round(n.conviction)}/100`, n.x + n.w - 10, n.y + 15);
+
+        // Bottom row: Company + live 1D%
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#8C94A3';
+        ctx.font = '400 10px "IBM Plex Sans", sans-serif';
+        const chgStr = n.price > 0 ? `${n.chg1d >= 0 ? '+' : ''}${n.chg1d.toFixed(1)}%` : (n.isPromoted ? 'LIVE' : '');
+        ctx.fillText(this._truncateText(ctx, n.company, n.w - 64), n.x + 10, n.y + 34);
+
+        if (chgStr) {
+          ctx.textAlign = 'right';
+          ctx.fillStyle = n.chg1d > 0 ? '#2EB872' : n.chg1d < 0 ? '#E05252' : '#9CA3AF';
+          ctx.font = '500 10px "IBM Plex Mono", monospace';
+          ctx.fillText(chgStr, n.x + n.w - 10, n.y + 34);
+        }
       }
-
       ctx.restore();
     }
 
-    // 5. Subtle legend bottom-left
-    const legendY = H - 16;
-    const legendItems = [
-      { label: 'Causal theme', color: '#D4A853' },
-      { label: 'Bullish stock', color: '#2EB872' },
-      { label: 'Bearish stock', color: '#E05252' },
-      { label: 'News catalyst', color: '#6B7485' },
-    ];
-    let lx = 14;
-    ctx.font = '500 10.5px "IBM Plex Sans", sans-serif';
+    // 4. Bottom read-guide strip
+    ctx.fillStyle = '#646B78';
+    ctx.font = '400 10.5px "IBM Plex Sans", sans-serif';
     ctx.textAlign = 'left';
-    for (const li of legendItems) {
+    ctx.textBaseline = 'middle';
+    ctx.fillText(
+      'Read left → right: Live news triggers an AI causal theme, which maps to specific stocks (gold border = under-the-radar SEC hidden gem).',
+      16,
+      H - 14
+    );
+  }
+
+  _drawConstellation(ctx, W, H) {
+    const cx = W * 0.5;
+    const cy = H * 0.5;
+    const minDim = Math.min(W, H);
+    const rings = [minDim * 0.21, minDim * 0.35, minDim * 0.44];
+    for (let i = 0; i < rings.length; i++) {
       ctx.beginPath();
-      ctx.arc(lx + 4, legendY, 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = li.color;
-      ctx.fill();
-      ctx.fillStyle = '#9CA3AF';
-      ctx.fillText(li.label, lx + 12, legendY);
-      lx += ctx.measureText(li.label).width + 26;
+      ctx.strokeStyle = i === 0 ? 'rgba(212, 168, 83, 0.12)' : 'rgba(255, 255, 255, 0.045)';
+      ctx.ellipse(cx, cy, i === 0 ? minDim * 0.21 : i === 1 ? Math.min(W * 0.36, minDim * 0.37) : Math.min(W * 0.45, minDim * 0.45), rings[i], 0, 0, Math.PI * 2);
+      ctx.stroke();
     }
 
-    ctx.restore();
+    const focusId = this.hoveredId || this.selectedId;
+    const focusChain = focusId ? this._getChainFor(focusId).chainIds : null;
+
+    for (let idx = 0; idx < this.orbEdges.length; idx++) {
+      const e = this.orbEdges[idx];
+      const a = this.orbById.get(e.src);
+      const b = this.orbById.get(e.dst);
+      if (!a || !b) continue;
+      const isFocused = !focusChain || (focusChain.has(e.src) && focusChain.has(e.dst));
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.strokeStyle = e.rel === 'CAUSAL_RIPPLE'
+        ? (isFocused ? 'rgba(212,168,83,0.45)' : 'rgba(212,168,83,0.06)')
+        : (isFocused ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.025)');
+      ctx.lineWidth = isFocused ? 1.3 : 1;
+      ctx.stroke();
+    }
+
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    for (const n of this.orbNodes) {
+      const isFocused = !focusChain || focusChain.has(n.id);
+      ctx.save();
+      ctx.globalAlpha = isFocused ? 1.0 : 0.18;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r, 0, Math.PI * 2);
+      ctx.fillStyle = n.type === 'Symbol' || n.type === 'Core' ? '#141821' : n.color;
+      ctx.fill();
+      ctx.strokeStyle = n.color;
+      ctx.lineWidth = n.type === 'Symbol' || n.type === 'Core' ? 1.8 : 1;
+      ctx.stroke();
+
+      if (n.type === 'Core' || n.type === 'Symbol' || n.id === this.hoveredId || n.id === this.selectedId) {
+        const txt = String(n.label || '').slice(0, 14);
+        ctx.font = '600 10px "IBM Plex Mono", monospace';
+        const tw = ctx.measureText(txt).width + 6;
+        ctx.fillStyle = 'rgba(10, 11, 13, 0.86)';
+        ctx.fillRect(n.x - tw * 0.5, n.y + n.r + 4, tw, 13);
+        ctx.fillStyle = n.type === 'Core' ? '#E5BF6E' : '#F1F3F5';
+        ctx.fillText(txt, n.x, n.y + n.r + 10.5);
+      }
+      ctx.restore();
+    }
   }
 }

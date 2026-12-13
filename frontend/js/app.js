@@ -106,6 +106,7 @@ const state = {
   radarGemsOnly: true,
   radarLoading: false,
   thoughtStream: [],
+  totalThoughtsCount: 0,
   thoughtStageFilter: 'all',
   graphTopology: { nodes: [], edges: [], total_nodes: 0, total_edges: 0 },
   wsFeedLive: false,
@@ -633,11 +634,13 @@ function applySnapshot(snap) {
   if (Array.isArray(snap.thought_stream)) {
     state.thoughtStream = snap.thought_stream;
   }
+  if (Number.isFinite(Number(snap.total_thoughts_count))) {
+    state.totalThoughtsCount = Math.max(state.totalThoughtsCount, Number(snap.total_thoughts_count));
+  } else if (Array.isArray(snap.thought_stream)) {
+    state.totalThoughtsCount = Math.max(state.totalThoughtsCount, snap.thought_stream.length);
+  }
   if (snap.graph_topology && Array.isArray(snap.graph_topology.nodes)) {
     state.graphTopology = snap.graph_topology;
-    if (mindGraph) {
-      mindGraph.updateData(state.graphTopology, state.signals, state.dynamicSymbols);
-    }
   }
   if (typeof snap.ws_feed_live === 'boolean') {
     state.wsFeedLive = snap.ws_feed_live;
@@ -645,6 +648,9 @@ function applySnapshot(snap) {
   if (snap.ticks) state.ticks = snap.ticks;
   if (snap.signals) state.signals = snap.signals;
   if (snap.sentiments) state.sentiments = snap.sentiments;
+  if (mindGraph && (snap.graph_topology || snap.radar || snap.signals)) {
+    mindGraph.updateData(state.graphTopology, state.signals, state.dynamicSymbols, state.radar);
+  }
   if (snap.orderbooks && typeof snap.orderbooks === 'object') {
     state.orderbooks = { ...state.orderbooks, ...snap.orderbooks };
     if (state.orderbooks[state.selectedSymbol]) {
@@ -749,8 +755,14 @@ function connectWebSocket() {
           }
         } else if (msg.type === 'thought_event' && msg.event) {
           const existing = state.thoughtStream || [];
+          if (Number.isFinite(Number(msg.total_thoughts_count))) {
+            state.totalThoughtsCount = Math.max(state.totalThoughtsCount, Number(msg.total_thoughts_count));
+          }
           if (!existing.some((x) => x.id === msg.event.id)) {
             state.thoughtStream = [msg.event, ...existing].slice(0, 80);
+            if (!Number.isFinite(Number(msg.total_thoughts_count))) {
+              state.totalThoughtsCount = Math.max(state.totalThoughtsCount + 1, state.thoughtStream.length);
+            }
             renderDeskThoughtRibbon();
             if (state.activeView === 'mind') renderMindThoughtFeed();
           }
@@ -1094,11 +1106,11 @@ function renderTopRail() {
     if (navEl) navEl.textContent = fmtUsd(m.nav);
     if (pnlEl) {
       pnlEl.textContent = `${fmtUsd(m.total_pnl, true)} (${fmtPct(m.total_return_pct)})`;
-      pnlEl.className = `rail-metric-value ${signClass(m.total_pnl)}`;
+      pnlEl.className = `subbar-value ${signClass(m.total_pnl)}`;
     }
     if (unrEl) {
       unrEl.textContent = fmtUsd(m.unrealized_pnl, true);
-      unrEl.className = `rail-metric-value ${signClass(m.unrealized_pnl)}`;
+      unrEl.className = `subbar-value ${signClass(m.unrealized_pnl)}`;
     }
     if (wrEl) {
       wrEl.textContent = `${Number(m.win_rate_pct || 0).toFixed(1)}%`;
@@ -2933,6 +2945,16 @@ function renderDeskThoughtRibbon() {
   }
 }
 
+function formatThoughtDetailHtml(detail) {
+  if (!detail) return '';
+  const text = String(detail).trim();
+  const match = text.match(/^(Why [^:]+:)\s*(.*)$/i);
+  if (match) {
+    return `<div class="thought-card-detail"><span class="thought-why-label">${escapeHtml(match[1])}</span> ${escapeHtml(match[2])}</div>`;
+  }
+  return `<div class="thought-card-detail">${escapeHtml(text)}</div>`;
+}
+
 function renderMindThoughtFeed() {
   const feedEl = document.getElementById('mind-thought-feed');
   const countEl = document.getElementById('mind-stream-count');
@@ -2944,8 +2966,16 @@ function renderMindThoughtFeed() {
       ? all
       : all.filter((ev) => ev.stage === state.thoughtStageFilter);
 
+  const totalSession = Math.max(Number(state.totalThoughtsCount || 0), all.length);
   if (countEl) {
-    countEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'thought' : 'thoughts'}`;
+    if (state.thoughtStageFilter === 'all') {
+      countEl.textContent =
+        totalSession > filtered.length
+          ? `${filtered.length} shown · ${totalSession} total`
+          : `${totalSession} ${totalSession === 1 ? 'thought' : 'thoughts'}`;
+    } else {
+      countEl.textContent = `${filtered.length} matching · ${totalSession} total`;
+    }
   }
   if (!filtered.length) {
     feedEl.innerHTML =
@@ -2954,7 +2984,7 @@ function renderMindThoughtFeed() {
   }
 
   feedEl.innerHTML = filtered
-    .slice(0, 50)
+    .slice(0, 80)
     .map((ev) => {
       const sentCls = ev.sentiment || 'neutral';
       const symChip = ev.symbol
@@ -2970,7 +3000,7 @@ function renderMindThoughtFeed() {
             <span class="mono muted" style="font-size:10.5px;">${fmtTimeMs(ev.timestamp)}</span>
           </div>
           <div class="thought-card-headline">${escapeHtml(ev.headline || '')}</div>
-          ${ev.detail ? `<div class="thought-card-detail">${escapeHtml(ev.detail)}</div>` : ''}
+          ${formatThoughtDetailHtml(ev.detail)}
         </article>
       `;
     })
@@ -2982,20 +3012,41 @@ function renderMindNodeInspector(node, neighbors = [], edges = []) {
   if (!box) return;
   if (!node) {
     box.innerHTML =
-      '<span class="muted">Hover any node to trace causal connections. Click any stock, theme, or headline node to inspect details or jump directly to Deep Research / Desk.</span>';
+      '<span class="muted">Hover any News, Theme, or Stock card to spotlight the full chain and see why the AI connected them. Click any stock to open Deep Research or trade on Desk.</span>';
     return;
   }
+
+  const typeLabelMap = {
+    NewsEvent: 'Live news',
+    Theme: 'AI connection',
+    Symbol: 'Impacted stock',
+    TradeDecision: 'Paper trade',
+  };
+  const typeLabel = typeLabelMap[node.type] || node.type || 'Entity';
+  const dirPill =
+    node.direction === 'LONG'
+      ? '<span class="thought-stage-pill pos">LONG bias</span>'
+      : node.direction === 'SHORT'
+        ? '<span class="thought-stage-pill neg">SHORT bias</span>'
+        : '';
+  const convPill =
+    Number.isFinite(Number(node.conviction)) && Number(node.conviction) > 0
+      ? `<span class="mono muted" style="font-size:11px;">Conviction ${Math.round(Number(node.conviction))}/100</span>`
+      : '';
+
+  const whyText = node.why || '';
   const connText = neighbors
-    .slice(0, 6)
-    .map((n) => n.label)
-    .join(' · ');
+    .slice(0, 5)
+    .map((n) => n.shortLabel || n.label)
+    .filter(Boolean)
+    .join(' → ');
 
   let actionsHtml = '';
   if (node.type === 'Symbol') {
     const sym = node.label;
     const isLive = Boolean(SYMBOL_MAP[sym]);
     actionsHtml = `
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div style="display:flex;gap:8px;align-items:center;flex-shrink:0;">
         <button class="btn btn-sm btn-primary" data-mind-research="${escapeHtml(sym)}" type="button">${icon('fileSearch', 12)} <span>Deep research</span></button>
         ${
           isLive
@@ -3007,13 +3058,21 @@ function renderMindNodeInspector(node, neighbors = [], edges = []) {
   }
 
   box.innerHTML = `
-    <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1;">
+    <div style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="thought-stage-pill gold">${escapeHtml(node.type)}</span>
-        <strong style="color:var(--text-primary);">${escapeHtml(node.label)}</strong>
-        <span class="mono muted" style="font-size:11px;">${edges.length} links</span>
+        <span class="thought-stage-pill gold">${escapeHtml(typeLabel)}</span>
+        <strong style="color:var(--text-primary);">${escapeHtml(node.label)}${node.companyName ? ` · ${escapeHtml(node.companyName)}` : ''}</strong>
+        ${dirPill}
+        ${convPill}
+        <span class="mono muted" style="font-size:11px;">${edges.length} ${edges.length === 1 ? 'link' : 'links'}</span>
       </div>
-      ${connText ? `<span class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Connected: ${escapeHtml(connText)}</span>` : ''}
+      ${
+        whyText
+          ? `<div class="mind-why-callout"><span class="thought-why-label">Why the AI connected this:</span> ${escapeHtml(whyText)}</div>`
+          : connText
+            ? `<span class="muted" style="font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Connected chain: ${escapeHtml(connText)}</span>`
+            : ''
+      }
     </div>
     ${actionsHtml}
   `;
@@ -3025,11 +3084,13 @@ function renderMindView() {
   if (statsEl) {
     const nTot = topo.total_nodes || topo.nodes.length || 0;
     const eTot = topo.total_edges || topo.edges.length || 0;
-    const wsTag = state.wsFeedLive ? 'Sub-second WS live' : 'Fast sync';
-    statsEl.textContent = `${nTot} nodes · ${eTot} edges · ${wsTag} · Unlimited SQLite Graph-RAG memory`;
+    const isConstellation = mindGraph?.mode === 'constellation';
+    statsEl.textContent = isConstellation
+      ? `Constellation overview · ${nTot} nodes · ${eTot} edges in SQLite Graph-RAG`
+      : `Read left → right: News → AI link → Stocks · ${nTot} nodes · ${eTot} links`;
   }
   if (mindGraph) {
-    mindGraph.updateData(topo, state.signals, state.dynamicSymbols);
+    mindGraph.updateData(topo, state.signals, state.dynamicSymbols, state.radar);
   }
   renderMindThoughtFeed();
 }
@@ -4310,11 +4371,12 @@ function wireEvents() {
     switchView('mind');
   });
   document.getElementById('mind-graph-filters')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-graph-filter]');
+    const btn = e.target.closest('[data-graph-mode]');
     if (!btn) return;
     document.querySelectorAll('#mind-graph-filters .seg-pill').forEach((b) => b.classList.remove('active'));
     btn.classList.add('active');
-    mindGraph?.setFilter(btn.dataset.graphFilter || 'all');
+    mindGraph?.setMode(btn.dataset.graphMode || 'flow');
+    renderMindView();
   });
   document.getElementById('mind-stage-filters')?.addEventListener('click', (e) => {
     const chip = e.target.closest('[data-thought-stage]');
@@ -4674,9 +4736,15 @@ function init() {
 
   const mindCanvas = document.getElementById('mind-graph-canvas');
   if (mindCanvas) {
-    mindGraph = new OculusGraphCanvas(mindCanvas, (node, neighbors, edges) => {
-      renderMindNodeInspector(node, neighbors, edges);
-    });
+    mindGraph = new OculusGraphCanvas(
+      mindCanvas,
+      (node, neighbors, edges) => {
+        renderMindNodeInspector(node, neighbors, edges);
+      },
+      (node, neighbors, edges) => {
+        renderMindNodeInspector(node, neighbors, edges);
+      }
+    );
   }
 
   wireEvents();

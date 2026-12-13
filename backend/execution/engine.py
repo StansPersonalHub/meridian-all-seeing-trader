@@ -114,7 +114,9 @@ class TradingEngine:
         self.signals: dict[str, CompositeSignal] = {}
         self.decision_log: deque[DecisionLogEntry] = deque(maxlen=120)
         self.thought_stream: deque[dict[str, Any]] = deque(maxlen=80)
+        self.total_thoughts_count: int = 0
         self._last_thought_dedupe: dict[str, float] = {}
+        self._last_thought_score: dict[str, float] = {}
         self._last_skip_log: dict[tuple[str, str], float] = {}
         self.ws_feed_live: bool = False
         self._last_ws_tick_push: dict[str, float] = {}
@@ -539,29 +541,49 @@ class TradingEngine:
                         record_ai_stats=True,
                     )
                     self.signals[sym] = sig
-                    # Emit live AI cognition thoughts on notable signals / EV-gate decisions
+                    # Emit concise plain-language AI reasoning ('Why I acted / Why I waited')
                     if sig.ai_verdict in ("APPROVE", "VETO_LOW_EV", "VETO_MTF_CONFLICT"):
+                        dir_word = "buying" if sig.composite_score >= 0 else "shorting"
+                        if sig.ai_verdict == "APPROVE":
+                            why_head = f"Approved {dir_word} {sym} (score {sig.composite_score:+.1f}, net EV {sig.expected_edge_bps:+.1f} bps)"
+                            why_det = f"Why: 7 agents aligned with 1h/15m trend ({sig.htf_bias:+.2f}) and expected profit clears exchange fees & slippage. {sig.ai_thesis}"
+                        elif sig.ai_verdict == "VETO_MTF_CONFLICT":
+                            why_head = f"Skipped {dir_word} {sym} — fighting the higher-timeframe trend"
+                            why_det = f"Why I waited: Short-term score hit {sig.composite_score:+.1f}, but the 1h/15m trend ({sig.htf_bias:+.2f}) points the opposite way. Protecting €5,000 capital from whipsaw."
+                        else:
+                            why_head = f"Skipped {dir_word} {sym} — edge too small after fees ({sig.expected_edge_bps:+.1f} bps)"
+                            why_det = f"Why I waited: Signal reached {sig.composite_score:+.1f}, but estimated net edge after spread/slippage/fees is below my +{self.config.min_ev_edge_bps:.0f} bps hurdle."
                         self._emit_thought(
                             stage="EV_GATE",
                             symbol=sym,
-                            headline=f"{sym} {sig.action} -> {sig.ai_verdict} (Net EV {sig.expected_edge_bps:+.1f} bps)",
-                            detail=sig.ai_thesis or sig.rationale,
+                            headline=why_head,
+                            detail=why_det,
                             sentiment="pos" if sig.ai_verdict == "APPROVE" else "gold",
                             metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1), "htf": round(sig.htf_bias, 2)},
-                            dedupe_s=35.0,
+                            dedupe_s=120.0,
                         )
-                    elif abs(sig.composite_score) >= 14.0:
-                        top_ag = sorted(sig.agents, key=lambda a: abs(a.weighted_contribution), reverse=True)[:2]
-                        drivers = ", ".join(f"{a.display_name} ({a.weighted_contribution:+.1f})" for a in top_ag)
-                        self._emit_thought(
-                            stage="SIGNAL_EVAL",
-                            symbol=sym,
-                            headline=f"{sym} {sig.regime.replace('_', ' ')} · Score {sig.composite_score:+.1f}/100 (MTF {sig.htf_bias:+.2f})",
-                            detail=f"Top drivers: {drivers}. {sig.rationale}",
-                            sentiment="pos" if sig.composite_score > 0 else "neg",
-                            metrics={"score": round(sig.composite_score, 1), "rsi": round(sig.rsi_14, 1), "adx": round(sig.adx_14, 1)},
-                            dedupe_s=45.0,
-                        )
+                    elif abs(sig.composite_score) >= 15.0:
+                        prev_sc = self._last_thought_score.get(sym)
+                        if prev_sc is None or abs(sig.composite_score - prev_sc) >= 4.0:
+                            self._last_thought_score[sym] = sig.composite_score
+                            top_ag = sorted(sig.agents, key=lambda a: abs(a.weighted_contribution), reverse=True)[:2]
+                            drivers = " and ".join(f"{a.display_name} ({a.weighted_contribution:+.1f})" for a in top_ag)
+                            stance = "bullish" if sig.composite_score > 0 else "bearish"
+                            regime_clean = sig.regime.replace("_", " ").lower()
+                            why_wait = (
+                                f"Not trading yet because score {abs(sig.composite_score):.1f} is still below my {self.config.entry_threshold:.0f}-point conviction threshold."
+                                if abs(sig.composite_score) < self.config.entry_threshold
+                                else "Evaluating risk limits and market session before execution."
+                            )
+                            self._emit_thought(
+                                stage="SIGNAL_EVAL",
+                                symbol=sym,
+                                headline=f"Watching {sym} ({stance}, {sig.composite_score:+.1f}/100) in {regime_clean} regime",
+                                detail=f"Why: Driven by {drivers} (1h/15m bias {sig.htf_bias:+.2f}). {why_wait}",
+                                sentiment="pos" if sig.composite_score > 0 else "neg",
+                                metrics={"score": round(sig.composite_score, 1), "rsi": round(sig.rsi_14, 1), "adx": round(sig.adx_14, 1)},
+                                dedupe_s=90.0,
+                            )
                 except Exception as exc:
                     logger.warning("Ensemble evaluation failed for %s: %s", sym, exc)
 
@@ -583,11 +605,17 @@ class TradingEngine:
                     tr.symbol,
                     (sig.regime if sig else "MEAN_REVERTING", {}),
                 )
+                if tr.action == "PARTIAL_TP":
+                    ex_head = f"Banked 45% paper profit on {tr.symbol} ({tr.realized_pnl:+.2f} {ccy}) & locked breakeven stop"
+                    ex_det = f"Why I acted: Price hit +1.6 ATR target @ {tr.fill_price:.2f}. Secured gains and moved stop-loss to breakeven + fees so the remaining 55% runs risk-free."
+                else:
+                    ex_head = f"Closed paper {tr.side} on {tr.symbol} via {tr.action.replace('_', ' ').lower()} ({tr.realized_pnl:+.2f} {ccy})"
+                    ex_det = f"Why I exited: Filled @ {tr.fill_price:.2f} ({tr.slippage_bps:.2f} bps slip, {tr.fee_usd:.2f} {ccy} fee). {tr.rationale}"
                 self._emit_thought(
                     stage="PAPER_EXEC",
                     symbol=tr.symbol,
-                    headline=f"PAPER ONLY · {tr.action} {tr.side} {tr.symbol} ({tr.realized_pnl:+.2f} {ccy})",
-                    detail=f"Filled @ {tr.fill_price:.2f} ({tr.slippage_bps:.2f} bps slip, {tr.fee_usd:.2f} {ccy} fee). {tr.rationale}",
+                    headline=ex_head,
+                    detail=ex_det,
                     sentiment="pos" if tr.realized_pnl >= 0 else "neg",
                     metrics={"pnl": round(tr.realized_pnl, 2), "slip_bps": round(tr.slippage_bps, 2)},
                     dedupe_s=0.0,
@@ -600,11 +628,12 @@ class TradingEngine:
                         realized_pnl_pct=tr.realized_pnl_pct,
                     )
                     ai_learned = True
+                    outcome_word = "rewarded" if tr.realized_pnl >= 0 else "penalized"
                     self._emit_thought(
                         stage="BAYESIAN_LEARN",
                         symbol=tr.symbol,
-                        headline=f"Bayesian weights updated from {tr.symbol} {tr.side} ({tr.realized_pnl_pct:+.2f}%)",
-                        detail=f"Regime {entry_regime} posteriors & Temporal Knowledge Graph Lesson node updated.",
+                        headline=f"Learned from {tr.symbol} {tr.side} ({tr.realized_pnl_pct:+.2f}%) — {outcome_word} aligned agents",
+                        detail=f"Why: Updated my Bayesian skill weights for {entry_regime.replace('_', ' ').lower()} markets and saved a permanent Lesson node in my Knowledge Graph.",
                         sentiment="gold",
                         dedupe_s=0.0,
                     )
@@ -1027,14 +1056,16 @@ class TradingEngine:
         dedupe_s: float = 12.0,
     ) -> dict[str, Any] | None:
         now = time.time()
-        dedupe_key = f"{stage}:{symbol or ''}:{headline[:70]}"
+        dedupe_key = f"{stage}:{symbol or headline[:48]}"
         if dedupe_s > 0.0:
             prev = self._last_thought_dedupe.get(dedupe_key, 0.0)
             if (now - prev) < dedupe_s:
                 return None
         self._last_thought_dedupe[dedupe_key] = now
+        self.total_thoughts_count += 1
         ev = {
             "id": uuid.uuid4().hex[:10],
+            "seq": self.total_thoughts_count,
             "timestamp": now,
             "stage": stage,
             "symbol": symbol,
@@ -1048,7 +1079,13 @@ class TradingEngine:
         if self._ws_clients:
             try:
                 asyncio.get_running_loop().create_task(
-                    self.broadcast_event({"type": "thought_event", "event": ev})
+                    self.broadcast_event(
+                        {
+                            "type": "thought_event",
+                            "event": ev,
+                            "total_thoughts_count": self.total_thoughts_count,
+                        }
+                    )
                 )
             except RuntimeError:
                 pass
@@ -1144,7 +1181,8 @@ class TradingEngine:
             "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
             "graph_topology": self.memory_graph.get_graph_topology(limit_nodes=72),
-            "thought_stream": list(self.thought_stream)[:60],
+            "thought_stream": list(self.thought_stream),
+            "total_thoughts_count": self.total_thoughts_count,
             "dynamic_symbols": [
                 {
                     "symbol": s.symbol,
@@ -1981,15 +2019,16 @@ class TradingEngine:
         )
 
         # Emit live cognition thoughts for top discoveries & active causal themes
-        for disc in snapshot.get("discoveries", [])[:4]:
+        for disc in snapshot.get("discoveries", [])[:5]:
+            dir_phrase = "bullish Long" if disc["direction"] == "LONG" else "bearish Short"
             self._emit_thought(
                 stage="CAUSAL_LINK",
                 symbol=disc["symbol"],
-                headline=f"{disc['symbol']} ({disc['direction']}, conv {disc['conviction_score']:.0f}/100) via {disc['theme']}",
-                detail=disc.get("causal_chain", ""),
+                headline=f"Connected {disc['symbol']} ({dir_phrase}, conv {disc['conviction_score']:.0f}/100) via {disc['theme']}",
+                detail=f"Why I linked this: {disc.get('causal_chain', '')}",
                 sentiment="pos" if disc["direction"] == "LONG" else "neg",
                 metrics={"price": disc.get("price"), "chg_1d": disc.get("change_1d_pct")},
-                dedupe_s=120.0,
+                dedupe_s=1800.0,
             )
 
         # Auto-promote high-conviction hidden gems into the live autonomous trading pool
@@ -2050,13 +2089,18 @@ class TradingEngine:
                 name = resolved["company_name"]
 
         spec = await self.market_feed.register_dynamic_symbol(sym, name=name, sector=sector)
+        why_promo = reason.strip()
+        if why_promo and not why_promo.lower().startswith("why "):
+            why_promo = f"Why I added {sym}: {why_promo}"
+        if len(why_promo) > 250:
+            why_promo = why_promo[:247].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
         self._emit_thought(
             stage="RADAR_PROMOTE",
             symbol=sym,
-            headline=f"Promoted {sym} ({spec.name}) into live paper-trading pool",
-            detail=reason[:240],
+            headline=f"Added {sym} ({spec.name}) into live paper-trading pool",
+            detail=why_promo,
             sentiment="gold",
-            dedupe_s=30.0,
+            dedupe_s=1800.0,
         )
         try:
             self.experiment.append_event(
