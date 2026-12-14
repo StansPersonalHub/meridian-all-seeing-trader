@@ -45,16 +45,18 @@ from backend.strategies.indicators import (
     rsi,
     vwap,
 )
+from backend.strategies.kalman_regime import kalman_trend_filter
 from backend.strategies.regime import classify_regime_from_indicators, get_regime_multipliers
 
 AGENT_DISPLAY_NAMES: dict[str, str] = {
     "mtf_macro": "MTF & Macro Oculus",
-    "trend": "Trend & Momentum",
+    "trend": "Trend & Kalman Velocity",
     "mean_reversion": "Statistical Mean-Rev",
     "microstructure": "Orderbook Microstructure",
     "news_sentiment": "News & Catalyst NLP",
     "vol_breakout": "Volatility Breakout",
     "cross_asset": "Cross-Asset Lead-Lag",
+    "options_flow": "Options Flow & IV Skew",
 }
 
 _NON_BTC_CRYPTO: frozenset[str] = frozenset(s for s in CRYPTO_SYMBOLS if s != "BTC-USD")
@@ -65,7 +67,7 @@ def _clip(val: float, lo: float, hi: float) -> float:
 
 
 class AlphaEnsemble:
-    """Institutional 7-agent regime-adaptive + Bayesian AI quantitative alpha meta-ensemble."""
+    """Institutional 8-agent regime-adaptive + Kalman + Bayesian AI quantitative alpha meta-ensemble."""
 
     def __init__(self) -> None:
         self._default_brain = MeridianAIBrain()
@@ -85,8 +87,9 @@ class AlphaEnsemble:
         ai_brain: MeridianAIBrain | None = None,
         record_ai_stats: bool = False,
         relative_strength: dict[str, Any] | None = None,
+        options_flow: dict[str, Any] | None = None,
     ) -> CompositeSignal:
-        """Evaluate all 7 alpha agents and synthesize an AI-gated attributed ``CompositeSignal``."""
+        """Evaluate all 8 alpha agents and synthesize an AI-gated attributed ``CompositeSignal``."""
         cfg = config if config is not None else BotConfig()
 
         if not candles:
@@ -142,7 +145,7 @@ class AlphaEnsemble:
         )
         regime_mults = get_regime_multipliers(regime)
 
-        # Evaluate 7th Agent: MTF & Macro Oculus (also computes htf_bias in [-1, +1])
+        # Evaluate MTF & Macro Oculus (also computes htf_bias in [-1, +1])
         mtf_name, mtf_score, mtf_conf, mtf_rat, mtf_metrics, htf_bias = self._eval_mtf_macro(
             close_now=close_now,
             ema_21=ema_21_val,
@@ -155,7 +158,10 @@ class AlphaEnsemble:
             macro_context=macro_context,
         )
 
-        # Evaluate all 7 independent quantitative alpha agents
+        # Strictly-causal 2-state Kalman Filter trend & velocity SNR
+        kalman_diag = kalman_trend_filter(closes)
+
+        # Evaluate all 8 independent quantitative alpha agents
         raw_votes: list[tuple[str, float, float, str, dict[str, Any]]] = [
             (mtf_name, mtf_score, mtf_conf, mtf_rat, mtf_metrics),
             self._eval_trend(
@@ -166,6 +172,7 @@ class AlphaEnsemble:
                 atr_safe=atr_safe,
                 macd_hist=macd_hist,
                 adx_val=adx_14_val,
+                kalman_diag=kalman_diag,
             ),
             self._eval_mean_reversion(
                 close_now=close_now,
@@ -205,14 +212,21 @@ class AlphaEnsemble:
                 btc_candles=btc_candles,
                 relative_strength=relative_strength if getattr(cfg, "relative_strength_enabled", True) else None,
             ),
+            self._eval_options_flow(
+                symbol=symbol,
+                options_flow=options_flow if getattr(cfg, "options_flow_enabled", True) else None,
+            ),
         ]
 
-        # Regime-adaptive + AI-learned confidence-weighted combination
+        # Regime-adaptive + AI-learned confidence-weighted combination (zero-dilution on missing optional factors)
         raw_eff_weights: list[float] = []
-        for agent_name, _score, conf, _rat, _metrics in raw_votes:
+        for agent_name, _score, conf, _rat, metrics in raw_votes:
+            if agent_name == "options_flow" and not metrics.get("available", False):
+                raw_eff_weights.append(0.0)
+                continue
             base_w = max(
                 0.0,
-                float(cfg.strategy_weights.get(agent_name, DEFAULT_STRATEGY_WEIGHTS.get(agent_name, 0.14))),
+                float(cfg.strategy_weights.get(agent_name, DEFAULT_STRATEGY_WEIGHTS.get(agent_name, 0.10))),
             )
             reg_m = float(regime_mults.get(agent_name, 1.0))
             ai_m = float(ai_brain.get_multiplier(agent_name, regime)) if ai_brain is not None else 1.0
@@ -496,7 +510,7 @@ class AlphaEnsemble:
         return ("mtf_macro", score, confidence, rationale, key_metrics, htf_bias)
 
     # ------------------------------------------------------------------
-    # Agent 1: Trend & Momentum
+    # Agent 1: Trend & Kalman Velocity
     # ------------------------------------------------------------------
     def _eval_trend(
         self,
@@ -507,6 +521,7 @@ class AlphaEnsemble:
         atr_safe: float,
         macd_hist: np.ndarray,
         adx_val: float,
+        kalman_diag: dict[str, float] | None = None,
     ) -> tuple[str, float, float, str, dict[str, Any]]:
         fast_spread = (ema_9 - ema_21) / atr_safe
         slow_spread = (ema_21 - ema_55) / atr_safe
@@ -525,13 +540,17 @@ class AlphaEnsemble:
 
         price_vs_ema = math.tanh((close_now - ema_21) / (2.0 * atr_safe))
 
-        raw_score = 0.50 * ribbon_sig + 0.32 * macd_sig + 0.18 * price_vs_ema
+        k_sig = float((kalman_diag or {}).get("kalman_signal", 0.0))
+        k_vel_z = float((kalman_diag or {}).get("velocity_z", 0.0))
+        k_snr = float((kalman_diag or {}).get("trend_snr", 0.0))
+
+        raw_score = 0.38 * ribbon_sig + 0.24 * macd_sig + 0.13 * price_vs_ema + 0.25 * k_sig
         adx_factor = _clip((adx_val - 12.0) / 28.0, 0.25, 1.15)
         score = _clip(raw_score * (0.70 + 0.35 * adx_factor), -1.0, 1.0)
 
-        agreement = 1.0 if (ribbon_sig * macd_sig > 0.0) else 0.45
+        agreement = 1.0 if (ribbon_sig * macd_sig > 0.0 and ribbon_sig * k_sig >= 0.0) else 0.50
         confidence = _clip(
-            0.28 + 0.45 * _clip(adx_val / 45.0, 0.0, 1.0) + 0.22 * agreement * abs(raw_score),
+            0.26 + 0.38 * _clip(adx_val / 45.0, 0.0, 1.0) + 0.14 * k_snr + 0.20 * agreement * abs(raw_score),
             0.15,
             0.96,
         )
@@ -544,7 +563,7 @@ class AlphaEnsemble:
             ribbon_state = "mixed ribbon"
 
         rationale = (
-            f"EMA(9/21/55) {ribbon_state} (spread {fast_spread:+.2f} ATR), "
+            f"EMA(9/21/55) {ribbon_state}, Kalman vel_z {k_vel_z:+.2f} (SNR {k_snr:.2f}), "
             f"MACD hist {hist_now:+.4f}, ADX {adx_val:.1f}."
         )
         return (
@@ -557,6 +576,8 @@ class AlphaEnsemble:
                 "ema_slow_spread_atr": round(slow_spread, 3),
                 "macd_hist": round(hist_now, 5),
                 "adx_14": round(adx_val, 2),
+                "kalman_velocity_z": round(k_vel_z, 3),
+                "kalman_snr": round(k_snr, 3),
             },
         )
 
@@ -1034,6 +1055,65 @@ class AlphaEnsemble:
                 "ret_15_pct": round(r15 * 100.0, 3),
                 "ret_40_pct": round(r40 * 100.0, 3),
                 "autocorr_lag1": round(autocorr, 3),
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # Agent 8: Options Flow, Put/Call Skew & Unusual Sweeps (US Equities)
+    # ------------------------------------------------------------------
+    def _eval_options_flow(
+        self,
+        symbol: str,
+        options_flow: dict[str, Any] | None,
+    ) -> tuple[str, float, float, str, dict[str, Any]]:
+        if not options_flow or not isinstance(options_flow, dict):
+            return (
+                "options_flow",
+                0.0,
+                0.0,
+                "Options chain not applicable or awaiting cache refresh (0% weight; no signal dilution).",
+                {"available": False},
+            )
+
+        call_vol = int(options_flow.get("call_volume", 0) or 0)
+        put_vol = int(options_flow.get("put_volume", 0) or 0)
+        total_vol = call_vol + put_vol
+        if total_vol < 50:
+            return (
+                "options_flow",
+                0.0,
+                0.0,
+                f"Low options liquidity for {symbol} ({total_vol} contracts; excluded from vote).",
+                {"available": False, "total_volume": total_vol},
+            )
+
+        bias = _clip(float(options_flow.get("options_bias", 0.0) or 0.0), -1.0, 1.0)
+        pcr = float(options_flow.get("put_call_vol_ratio", 1.0) or 1.0)
+        c_sweeps = int(options_flow.get("unusual_call_sweeps", 0) or 0)
+        p_sweeps = int(options_flow.get("unusual_put_sweeps", 0) or 0)
+        iv_skew = float(options_flow.get("iv_skew_pct", 0.0) or 0.0)
+        regime = str(options_flow.get("regime", "NEUTRAL"))
+
+        vol_conf = _clip(math.log10(max(50, total_vol)) / 5.0, 0.25, 0.72)
+        sweep_boost = _clip(abs(c_sweeps - p_sweeps) * 0.08, 0.0, 0.22)
+        confidence = _clip(vol_conf + sweep_boost + 0.14 * abs(bias), 0.30, 0.94)
+
+        rationale = (
+            f"Options {regime.replace('_', ' ').lower()}: P/C vol {pcr:.2f} "
+            f"(calls {call_vol:,} / puts {put_vol:,}), sweeps {c_sweeps}C/{p_sweeps}P, IV skew {iv_skew:+.1f}%."
+        )
+        return (
+            "options_flow",
+            bias,
+            confidence,
+            rationale,
+            {
+                "available": True,
+                "put_call_vol_ratio": round(pcr, 3),
+                "unusual_call_sweeps": c_sweeps,
+                "unusual_put_sweeps": p_sweeps,
+                "iv_skew_pct": round(iv_skew, 2),
+                "regime": regime,
             },
         )
 

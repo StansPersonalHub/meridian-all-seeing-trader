@@ -55,23 +55,11 @@ class RiskManager:
         config: BotConfig,
         fx_rate: float = 1.0,
         vix: float | None = None,
+        take_profit: float | None = None,
+        expected_edge_bps: float | None = None,
+        same_side_correlations: list[float] | None = None,
     ) -> float:
-        """Compute risk-targeted base asset quantity using ATR stop distance, fractional Kelly, and VIX vol-targeting.
-
-        Formula (supports EUR account sizing USD-quoted instruments via ``fx_rate`` = USD per 1 account unit):
-            vol_mult         = VIX volatility-target multiplier in [0.30, 1.00]
-            risk_budget_acct = nav * (risk_per_trade_pct / 100) * (0.65 + 0.55 * confidence) * vol_mult
-            risk_budget_usd  = risk_budget_acct * fx_rate
-            stop_distance    = max(|entry_price - stop_loss|, entry_price * 0.0035)
-            raw_qty          = risk_budget_usd / stop_distance
-
-        Notional (USD) is capped by:
-            1. Max single position notional (`nav * max_position_pct / 100 * vol_mult * fx_rate`)
-            2. Remaining gross exposure headroom (`max(0, nav * max_gross_exposure_pct / 100 - current_gross_exposure) * fx_rate`)
-            3. Available cash collateral buffer (`cash * 0.92 * fx_rate`)
-
-        Returns 0.0 if the resulting account-currency notional is below 100.
-        """
+        """Compute risk-targeted base asset quantity using ATR stop distance, Quarter-Kelly, correlation variance scaling, and VIX vol-targeting."""
         if nav <= 0.0 or cash <= 0.0 or entry_price <= 0.0:
             return 0.0
 
@@ -84,16 +72,44 @@ class RiskManager:
         vol_enabled = bool(getattr(config, "vix_vol_targeting_enabled", True))
         vol_mult, _ = self.compute_vix_vol_multiplier(vix, enabled=vol_enabled)
 
-        # Fractional Kelly confidence multiplier spans [0.65, 1.20], scaled by live VIX posture
-        kelly_scale = (0.65 + 0.55 * confidence) * vol_mult
-        risk_budget_acct = nav * risk_pct * kelly_scale
+        # True Quarter-Kelly edge scaling when TP & net EV are supplied (else smooth confidence curve)
+        if (
+            bool(getattr(config, "quarter_kelly_sizing", True))
+            and take_profit is not None
+            and expected_edge_bps is not None
+        ):
+            from backend.execution.portfolio_optimizer import compute_quarter_kelly_multiplier
+
+            kelly_mult, _ = compute_quarter_kelly_multiplier(
+                expected_edge_bps=float(expected_edge_bps),
+                entry_price=float(entry_price),
+                stop_loss=float(stop_loss),
+                take_profit=float(take_profit),
+                signal_confidence=confidence,
+                kelly_fraction=0.25,
+                base_risk_pct=float(config.risk_per_trade_pct),
+            )
+            kelly_scale = kelly_mult * vol_mult
+        else:
+            kelly_scale = (0.65 + 0.55 * confidence) * vol_mult
+
+        # Correlation-adjusted portfolio variance dampener across open same-side positions
+        corr_damp = 1.0
+        if same_side_correlations:
+            from backend.execution.portfolio_optimizer import compute_correlation_dampener
+
+            corr_damp = compute_correlation_dampener(same_side_correlations)
+
+        risk_budget_acct = nav * risk_pct * kelly_scale * corr_damp
         risk_budget_usd = risk_budget_acct * safe_fx
 
         stop_distance = max(abs(entry_price - stop_loss), entry_price * MIN_STOP_DISTANCE_PCT)
         raw_qty = risk_budget_usd / stop_distance
         raw_notional_usd = raw_qty * entry_price
 
-        max_pos_notional_usd = nav * (max(0.0, float(config.max_position_pct)) / 100.0) * vol_mult * safe_fx
+        max_pos_notional_usd = (
+            nav * (max(0.0, float(config.max_position_pct)) / 100.0) * vol_mult * corr_damp * safe_fx
+        )
         max_gross_notional_acct = nav * (max(0.0, float(config.max_gross_exposure_pct)) / 100.0)
         remaining_headroom_usd = max(0.0, max_gross_notional_acct - max(0.0, current_gross_exposure)) * safe_fx
         cash_buffer_cap_usd = max(0.0, cash * CASH_COLLATERAL_BUFFER) * safe_fx

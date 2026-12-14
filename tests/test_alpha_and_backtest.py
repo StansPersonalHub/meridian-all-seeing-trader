@@ -321,7 +321,7 @@ class TestAlphaEnsemble:
             config=cfg,
         )
 
-        assert len(sig.agents) == 7
+        assert len(sig.agents) == 8
         names = {a.agent_name for a in sig.agents}
         assert names == {
             "mtf_macro",
@@ -331,6 +331,7 @@ class TestAlphaEnsemble:
             "news_sentiment",
             "vol_breakout",
             "cross_asset",
+            "options_flow",
         }
 
         # Exact attribution: normalized weights sum to 1 and contributions sum to composite_score

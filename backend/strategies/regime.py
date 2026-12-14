@@ -34,6 +34,7 @@ _REGIME_MULTIPLIERS: dict[MarketRegime, dict[str, float]] = {
         "news_sentiment": 1.00,
         "vol_breakout": 1.25,
         "cross_asset": 1.15,
+        "options_flow": 1.25,
     },
     "TRENDING_DOWN": {
         "mtf_macro": 1.35,
@@ -43,6 +44,7 @@ _REGIME_MULTIPLIERS: dict[MarketRegime, dict[str, float]] = {
         "news_sentiment": 1.00,
         "vol_breakout": 1.25,
         "cross_asset": 1.15,
+        "options_flow": 1.25,
     },
     "MEAN_REVERTING": {
         "mtf_macro": 0.95,
@@ -52,6 +54,7 @@ _REGIME_MULTIPLIERS: dict[MarketRegime, dict[str, float]] = {
         "news_sentiment": 1.00,
         "vol_breakout": 0.60,
         "cross_asset": 1.00,
+        "options_flow": 0.90,
     },
     "HIGH_VOLATILITY": {
         "mtf_macro": 1.25,
@@ -61,12 +64,13 @@ _REGIME_MULTIPLIERS: dict[MarketRegime, dict[str, float]] = {
         "news_sentiment": 1.45,
         "vol_breakout": 1.15,
         "cross_asset": 1.00,
+        "options_flow": 1.40,
     },
 }
 
 
 def get_regime_multipliers(regime: MarketRegime) -> dict[str, float]:
-    """Return regime-adaptive weight multipliers for all 7 alpha agents."""
+    """Return regime-adaptive weight multipliers for all 8 alpha agents."""
     return dict(_REGIME_MULTIPLIERS.get(regime, _REGIME_MULTIPLIERS["MEAN_REVERTING"]))
 
 

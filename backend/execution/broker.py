@@ -275,6 +275,8 @@ class PaperBroker:
         entry_regime: MarketRegime = "MEAN_REVERTING",
         entry_agent_votes: dict[str, float] | None = None,
         experiment_id: str | None = None,
+        is_maker_fill: bool = False,
+        maker_limit_price: float | None = None,
     ) -> TradeRecord | None:
         """Open a new LONG or SHORT position with exact account-currency collateral reservation and fee/slippage modeling."""
         cfg = config or self._default_config
@@ -286,11 +288,18 @@ class PaperBroker:
             return None
 
         order_side: OrderSide = "BUY" if side == "LONG" else "SELL"
-        fill_price, slippage_bps = self._simulate_fill(order_side, quantity, ref_price, orderbook)
+        if is_maker_fill and maker_limit_price is not None and maker_limit_price > 0.0:
+            fill_price = float(maker_limit_price)
+            slippage_bps = 0.0
+            fee_bps = float(cfg.maker_fee_bps)
+        else:
+            fill_price, slippage_bps = self._simulate_fill(order_side, quantity, ref_price, orderbook)
+            fee_bps = float(cfg.taker_fee_bps)
+
         fx = self._effective_fx()
         entry_notional_usd = fill_price * quantity
         entry_notional_acct = entry_notional_usd / fx
-        fee_acct = entry_notional_acct * (float(cfg.taker_fee_bps) / 10000.0)
+        fee_acct = entry_notional_acct * (fee_bps / 10000.0)
 
         required_cash = entry_notional_acct + fee_acct
         if required_cash > self.cash:

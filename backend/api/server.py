@@ -277,6 +277,26 @@ async def run_backtest(req: BacktestRequest) -> BacktestResult:
         raise HTTPException(status_code=500, detail=f"Backtest error: {exc}") from exc
 
 
+@app.post("/api/backtest/walk-forward")
+async def run_walk_forward_backtest(req: BacktestRequest) -> dict[str, Any]:
+    engine = get_engine()
+    if engine.market_feed.get_spec(req.symbol) is None:
+        raise HTTPException(status_code=404, detail=f"Unknown symbol: {req.symbol}")
+    try:
+        return await engine.run_walk_forward(req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception("Walk-forward validation failed: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Walk-forward error: {exc}") from exc
+
+
+@app.get("/api/execution/limit-orders")
+async def get_limit_orders_status() -> dict[str, Any]:
+    engine = get_engine()
+    return engine.limit_router.get_status()
+
+
 # ------------------------------------------------------------------
 # v2.0 Scientific Experiment & AI Brain Endpoints
 # ------------------------------------------------------------------

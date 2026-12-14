@@ -1,30 +1,29 @@
-# Meridian v4.0 — All-Seeing Eye Institutional Quantitative Desk (PAPER TRADING ONLY)
+# Meridian v5.0 — All-Seeing Eye Hedge-Fund Quant & Execution Desk (PAPER TRADING ONLY)
 
-Autonomous **Equities-first** + 24/7 Crypto quantitative paper-trading engine (`10.338` U.S. SEC-listed stocks + core large-caps `NVDA`, `AAPL`, `MSFT`, `AMZN`, `META`, `TSLA`, `AMD`, `ASML`, `SPY`, `QQQ` + `BTC-USD`, `ETH-USD`, `SOL-USD`, `LINK-USD`), **Live SEC EDGAR Form 4 Insider Cluster & Form 8-K Scanner**, **US-Equity Options Flow & IV Skew Analyzer**, **7-Agent Online Bayesian Self-Learning AI Brain**, **SQLite Temporal Knowledge Graph (Graph-RAG)**, **Transaction-Cost Analysis (TCA) & Self-Diagnostics**, **Telegram/Discord Live Phone Alerts**, and a **cryptographically verifiable SHA-256 €5.000,00 14-day paper-trading trial framework**.
+Autonomous **Equities-first** + 24/7 Crypto quantitative paper-trading engine (`10.338` U.S. SEC-listed stocks + core large-caps `NVDA`, `AAPL`, `MSFT`, `AMZN`, `META`, `TSLA`, `AMD`, `ASML`, `SPY`, `QQQ` + `BTC-USD`, `ETH-USD`, `SOL-USD`, `LINK-USD`), **Live SEC EDGAR Form 4 Insider Cluster & Form 8-K Scanner**, **8-Agent Kalman + Options Flow & IV Skew Bayesian AI Brain**, **Quarter-Kelly + Correlation-Adjusted Portfolio Optimizer**, **Smart Passive Maker Limit-Order Router**, **Walk-Forward OOS + Deflated Sharpe + 500-Path Monte-Carlo Validator**, **SQLite Temporal Knowledge Graph (Graph-RAG)**, **Transaction-Cost Analysis (TCA) & Self-Diagnostics**, **Telegram/Discord Live Phone Alerts**, and a **cryptographically verifiable SHA-256 €5.000,00 14-day paper-trading trial framework**.
 
 > **100% PAPER TRADING ONLY:** Meridian draait uitsluitend met virtueel paper-trading kapitaal (`€5.000,00` startkapitaal) op **100% echte live markt-, nieuws-, SEC EDGAR- en optiedata**. De optionele Alpaca-koppeling blokkeert hard iedere live/echt-geld URL op codeniveau.
 
 ---
 
-## Institutional Architecture (v4.0 Final Suite)
+## Institutional Architecture (v5.0 Hedge-Fund Suite)
 
 1. **All-Seeing Eye Universe (10.338 SEC-Aandelen + 24/7 Crypto)**
    - **Live Feeds:** Sub-seconde Coinbase Exchange WebSocket (`BTC/ETH/SOL/LINK`), Yahoo Finance real-time aandelen (`REGULAR` / `PRE` / `POST` / `CLOSED`), optionele **Alpaca Paper IEX NBBO** feed, en live macro-context (`VIX`, `US10Y`, `WTI Crude`, `Gold`, `EUR/USD`, Fear & Greed).
    - **14 Live Financiële Nieuwskanalen + Causal Supply-Chain Map:** Koppelt live macro- en bedrijfsnieuws aan 12 causale supply-chain thema's (AI chips, cloud, grid/power, cybersecurity, defense, GLP-1, reshoring, enz.) in een visuele **Left → Right Causal Flow Map** met 100% fact-checked herkomst.
    - **Live SEC EDGAR Form 4 & Form 8-K Atom Scanner:** Detecteert realtime insider buying clusters (Form 4) en materiële 8-K filings (FDA, M&A, contracten) zonder API-key.
-   - **US-Equity Options Flow & IV Skew (`backend/data/options_flow.py`):** Analyseert nearest-expiry call/put volume-ratio, unusual options sweeps en ATM implied-volatility skew (15 min cache, gratis).
+   - **US-Equity Options Flow & IV Skew (`backend/data/options_flow.py`):** Analyseert nearest-expiry call/put volume-ratio, unusual options sweeps en ATM implied-volatility skew (15 min cache, gratis) en stemt direct mee als **8e Alpha Agent**.
 
-2. **7-Agent Bayesian AI Brain + Cross-Sectional Relative Strength**
-   - **7 Alpha Agents:** `MTF & Macro Oculus`, `Trend & Momentum` (verrijkt met cross-sectionele Relative Strength vs `SPY`/`BTC`), `Statistical Mean-Rev`, `Orderbook Microstructure`, `News & Catalyst NLP`, `Volatility Breakout`, en `Cross-Asset Lead-Lag`.
+2. **8-Agent Kalman + Bayesian AI Brain + Cross-Sectional Relative Strength**
+   - **8 Alpha Agents:** `MTF & Macro Oculus`, `Trend & Kalman Velocity` (met strictly-causal **2-state Kalman Filter** trend-velocity & SNR), `Statistical Mean-Rev`, `Orderbook Microstructure`, `News & Catalyst NLP`, `Volatility Breakout`, `Cross-Asset Lead-Lag` (met cross-sectionele Relative Strength vs `SPY`/`BTC`), en `Options Flow & IV Skew` (met zero-dilution missing-factor normalisatie voor crypto).
    - **Online Bayesian Learning:** Past agent-gewichten automatisch aan op basis van echte gesloten trade-resultaten (`0.55x–1.75x`), gekoppeld aan een strikte **Net-EV Gate** (alleen traden als verwachte winst kosten + slippage ruim verslaat) en **MTF-Trend Filter**.
    - **Unlimited Memory (`TemporalMemoryGraph`):** Slaat elk nieuwsfeit, thema, trade-episode en geleerde les op in SQLite (`kg_nodes` / `kg_edges`) voor `< 2 ms` Graph-RAG geheugen zonder context-limiet.
 
-3. **Institutional Risk, Execution Realism & Guards (v3.0 + v4.0)**
-   - **Dynamic VIX Volatility-Targeting:** Schakelt positiegrootte automatisch terug bij marktstress (`Normal 1.0x` → `Cautious` → `Defensive` → `Crisis Cash-First 0.40x` + `+6 pt` strengere instapgrens).
-   - **Opening-Bell & Closing-Auction Guard:** Blokkeert nieuwe aandeel-entries tijdens de eerste `15 min` (`09:30–09:45 ET`) en laatste `10 min` (`15:50–16:00 ET`) op US-beursdagen tegen openingschaos en slotveiling-imbalances (24/7 crypto blijft vrij).
-   - **FOMC & 24h Corporate Earnings Blackout:** Voorkomt binaire overnight gap-risico's rond Federal Reserve rentebesluiten (2026–2027 kalender) en geplande kwartaalcijfers.
-   - **Sector Concentration Cap (`30%`) & Pairwise Return Correlation Cap (`0.80`):** Voorkomt dat het algoritme per ongeluk 4 identieke halfgeleider- of crypto-bets tegelijk opent.
-   - **Publication-Grade Realism:** Standaard alleen reguliere NYSE/Nasdaq beursuren, `$5` minimumprijs, `$5M/dag` dollar-volume liquiditeitsfilter, small-cap short-block, en pro-rata `1.5%` APR equity short-borrow fee.
+3. **Institutional Portfolio Optimization, Smart Order Routing & Guards (v3.0–v5.0)**
+   - **Quarter-Kelly + Correlation-Adjusted Sizing (`backend/execution/portfolio_optimizer.py`):** Schaalt positiegrootte dynamisch op basis van netto-EV, payoff-asymmetrie (`TP/SL`) én dempt gecorreleerde same-side posities met `1 / sqrt(1 + sum(corr_i))`.
+   - **Smart Passive Maker Limit-Order Router (`backend/execution/limit_router.py`):** Plaatst bij niet-urgente entries met spread `> 3.5 bps` een passieve post-only inside-spread limit order (`4 bps` maker fee, `0 bps` crossing slippage, eerlijke tick-touch fill-regel, 45s TTL) i.p.v. blind de spread te betalen.
+   - **Walk-Forward OOS + Deflated Sharpe + 500x Monte-Carlo (`backend/backtest/walk_forward.py`):** Valideert elke strategie in het **Backtest**-tabblad met 3-fold chronologische out-of-sample tests, Bailey & López de Prado Deflated Sharpe Ratio, en 500-pad bootstrap tail-drawdown stress tests.
+   - **Dynamic VIX Volatility-Targeting, Opening/Closing Bell Guard, FOMC & 24h Earnings Blackout, 30% Sector Cap & 0.80 Correlation Cap:** Volledige institutionele bescherming tegen marktstress, openingschaos, binaire nieuws-gaps en dubbele sector-bets.
 
 4. **Verifieerbare Wetenschap, TCA & Live Meldingen**
    - **SHA-256 Hash-Chained Audit Ledger:** Elke trade, configuratie-hash en 5-minuten equity-snapshot wordt onveranderbaar vastgelegd in `experiments/<EXP-ID>/audit_chain.jsonl` en is offline te verifiëren met `python3 scripts/verify_audit.py`.

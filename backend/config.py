@@ -191,13 +191,14 @@ EQUITY_SYMBOLS: list[str] = [s.symbol for s in UNIVERSE if s.asset_class == "equ
 CRYPTO_SYMBOLS: list[str] = [s.symbol for s in UNIVERSE if s.asset_class == "crypto"]
 
 DEFAULT_STRATEGY_WEIGHTS: dict[str, float] = {
-    "mtf_macro": 0.22,
-    "trend": 0.20,
-    "mean_reversion": 0.14,
-    "microstructure": 0.14,
-    "news_sentiment": 0.14,
-    "vol_breakout": 0.09,
-    "cross_asset": 0.07,
+    "mtf_macro": 0.20,
+    "trend": 0.19,
+    "mean_reversion": 0.13,
+    "microstructure": 0.13,
+    "news_sentiment": 0.13,
+    "vol_breakout": 0.08,
+    "cross_asset": 0.06,
+    "options_flow": 0.08,
 }
 
 NEWS_RSS_FEEDS: list[tuple[str, str]] = [

@@ -346,6 +346,9 @@ class BotConfig(BaseModel):
     relative_strength_enabled: bool = True
     options_flow_enabled: bool = True
     notifications_enabled: bool = True
+    passive_limit_execution: bool = True
+    limit_order_ttl_seconds: int = 45
+    quarter_kelly_sizing: bool = True
     auto_promote_discoveries: bool = True
     max_dynamic_symbols: int = 8
     strategy_weights: dict[str, float] = Field(

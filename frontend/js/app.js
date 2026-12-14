@@ -34,13 +34,14 @@ const EQUITY_UNIVERSE = UNIVERSE.filter((s) => s.asset_class === 'equity');
 const SYMBOL_MAP = Object.fromEntries(UNIVERSE.map((s) => [s.symbol, s]));
 
 const AGENTS_META = [
-  { key: 'mtf_macro', name: 'MTF & Macro Oculus', defaultWeight: 0.22 },
-  { key: 'trend', name: 'Trend & Momentum', defaultWeight: 0.20 },
-  { key: 'mean_reversion', name: 'Statistical Mean-Rev', defaultWeight: 0.14 },
-  { key: 'microstructure', name: 'Orderbook Microstructure', defaultWeight: 0.14 },
-  { key: 'news_sentiment', name: 'News & Catalyst NLP', defaultWeight: 0.14 },
-  { key: 'vol_breakout', name: 'Volatility Breakout', defaultWeight: 0.09 },
-  { key: 'cross_asset', name: 'Cross-Asset Lead-Lag', defaultWeight: 0.07 },
+  { key: 'mtf_macro', name: 'MTF & Macro Oculus', defaultWeight: 0.20 },
+  { key: 'trend', name: 'Trend & Kalman Velocity', defaultWeight: 0.19 },
+  { key: 'mean_reversion', name: 'Statistical Mean-Rev', defaultWeight: 0.13 },
+  { key: 'microstructure', name: 'Orderbook Microstructure', defaultWeight: 0.13 },
+  { key: 'news_sentiment', name: 'News & Catalyst NLP', defaultWeight: 0.13 },
+  { key: 'vol_breakout', name: 'Volatility Breakout', defaultWeight: 0.08 },
+  { key: 'cross_asset', name: 'Cross-Asset Lead-Lag', defaultWeight: 0.06 },
+  { key: 'options_flow', name: 'Options Flow & IV Skew', defaultWeight: 0.08 },
 ];
 
 /* ==========================================================================
@@ -74,6 +75,7 @@ const state = {
   diagnostics: null,
   notifications: null,
   optionsFlow: {},
+  limitRouter: null,
   auditLog: [],
   auditLoading: false,
   ticks: {},
@@ -615,6 +617,7 @@ function applySnapshot(snap) {
   if (snap.diagnostics && typeof snap.diagnostics === 'object') state.diagnostics = snap.diagnostics;
   if (snap.notifications && typeof snap.notifications === 'object') state.notifications = snap.notifications;
   if (snap.options_flow && typeof snap.options_flow === 'object') state.optionsFlow = snap.options_flow;
+  if (snap.limit_router && typeof snap.limit_router === 'object') state.limitRouter = snap.limit_router;
   if (Array.isArray(snap.recent_audit_log) && snap.recent_audit_log.length) {
     state.auditLog = snap.recent_audit_log;
   }
@@ -3483,6 +3486,19 @@ function renderExperiment() {
     ];
     sessEl.innerHTML = chips.join('');
   }
+
+  const makerBadge = document.getElementById('tca-maker-badge');
+  if (makerBadge && state.limitRouter) {
+    const lr = state.limitRouter;
+    const fills = Number(lr.maker_fills || 0);
+    const pend = Number(lr.pending_count || 0);
+    const saved = Number(lr.total_bps_saved || 0);
+    makerBadge.textContent = fills > 0
+      ? `Quarter-Kelly & Maker Router · ${fills} maker fills (${saved.toFixed(1)} bps saved)`
+      : pend > 0
+        ? `Quarter-Kelly & Maker Router · ${pend} resting limit`
+        : 'Quarter-Kelly & Passive Maker Router · Active';
+  }
 }
 
 /* ==========================================================================
@@ -3892,6 +3908,60 @@ function renderBacktestResult(res) {
             </tr>
           `;
         })
+        .join('');
+    }
+  }
+}
+
+function renderWalkForwardResult(wf) {
+  if (!wf || typeof wf !== 'object') return;
+  if (wf.full_backtest) {
+    renderBacktestResult(wf.full_backtest);
+  }
+  const badge = document.getElementById('wf-verdict-badge');
+  if (badge) {
+    const v = String(wf.verdict || 'NEEDS_MORE_DATA');
+    const cls = v === 'ROBUST' ? 'pos' : v === 'PROMISING' ? 'gold' : v === 'FRAGILE' ? 'neg' : '';
+    badge.className = `badge ${cls}`.trim();
+    badge.textContent = v.replaceAll('_', ' ');
+  }
+  const setVal = (id, text, cls = '') => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.className = `mini-kpi-val mono ${cls}`.trim();
+  };
+  const dsrPct = Number(wf.deflated_sharpe_prob ?? 0.5) * 100;
+  const eff = Number(wf.walk_forward?.walk_forward_efficiency ?? 0);
+  const mc = wf.monte_carlo || {};
+  const probProf = Number(mc.prob_profit_pct ?? 50);
+  const dd95 = Math.abs(Number(mc.p95_tail_max_dd_pct ?? 0));
+
+  setVal('wf-dsr', `${dsrPct.toFixed(1)}%`, dsrPct >= 70 ? 'pos' : dsrPct < 45 ? 'neg' : 'gold');
+  setVal('wf-eff', `${eff.toFixed(2)}x`, eff >= 0.5 ? 'pos' : eff < 0 ? 'neg' : 'gold');
+  setVal('wf-mc-prob', `${probProf.toFixed(1)}%`, probProf >= 60 ? 'pos' : probProf < 45 ? 'neg' : 'gold');
+  setVal('wf-mc-dd95', `-${dd95.toFixed(2)}%`, dd95 <= 8 ? 'gold' : 'neg');
+
+  const tbody = document.getElementById('wf-folds-tbody');
+  if (tbody) {
+    const folds = Array.isArray(wf.walk_forward?.folds) ? wf.walk_forward.folds : [];
+    if (!folds.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty-state">Insufficient bars for multi-fold walk-forward split.</td></tr>';
+    } else {
+      tbody.innerHTML = folds
+        .map(
+          (f) => `
+          <tr>
+            <td class="mono">Fold #${f.fold}</td>
+            <td class="right mono muted">${f.bars}</td>
+            <td class="right mono ${signClass(f.return_pct)}">${fmtPct(f.return_pct)}</td>
+            <td class="right mono ${signClass(f.buy_and_hold_pct)}">${fmtPct(f.buy_and_hold_pct)}</td>
+            <td class="right mono ${signClass(f.alpha_pct)}">${fmtPct(f.alpha_pct)}</td>
+            <td class="right mono">${Number(f.sharpe || 0).toFixed(2)}</td>
+            <td class="right mono muted">${f.trades}</td>
+          </tr>
+        `
+        )
         .join('');
     }
   }
@@ -4789,6 +4859,44 @@ function wireEvents() {
   document.getElementById('backtest-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
     runBacktest();
+  });
+
+  document.getElementById('btn-run-walkforward')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-run-walkforward');
+    if (state.backtestLoading) return;
+    state.backtestLoading = true;
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = `${icon('refresh', 15)}<span>Validating OOS + 500x MC...</span>`;
+    }
+    const rawFee = document.getElementById('bt-fee')?.value;
+    const parsedFee =
+      rawFee !== undefined && rawFee !== '' && Number.isFinite(Number(rawFee)) ? Number(rawFee) : 6.0;
+    const req = {
+      symbol: document.getElementById('bt-symbol')?.value || 'NVDA',
+      timeframe: document.getElementById('bt-timeframe')?.value || '1h',
+      initial_capital: Number(document.getElementById('bt-capital')?.value) || 5000,
+      entry_threshold: Number(document.getElementById('bt-threshold')?.value) || 32,
+      risk_per_trade_pct: Number(document.getElementById('bt-risk')?.value) || 1.0,
+      fee_bps: parsedFee,
+      allow_shorting: Boolean(document.getElementById('bt-shorting')?.checked),
+    };
+    try {
+      const wf = await apiPost('/api/backtest/walk-forward', req);
+      if (!wf || !wf.monte_carlo) {
+        throw new Error(wf?.detail || 'Invalid walk-forward response.');
+      }
+      renderWalkForwardResult(wf);
+      showToast(`Walk-Forward & 500-path Monte-Carlo complete (${wf.verdict}) for ${wf.symbol}.`, 'success');
+    } catch (err) {
+      showToast(`Walk-Forward failed: ${err?.message || 'Unable to run validation.'}`, 'error');
+    } finally {
+      state.backtestLoading = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = `${icon('shieldCheck', 15)}<span>Walk-Forward + Monte-Carlo</span>`;
+      }
+    }
   });
 
   // Ledger Filters, Sorting, CSV Export

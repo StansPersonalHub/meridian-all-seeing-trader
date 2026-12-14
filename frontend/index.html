@@ -10,7 +10,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/css/styles.css?v=4.0" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=5.0" />
 </head>
 <body>
   <div class="terminal-shell">
@@ -875,9 +875,9 @@
                     </div>
                   </div>
 
-                  <!-- 7-Agent Online Bayesian Learning Table -->
+                  <!-- 8-Agent Online Bayesian Learning Table -->
                   <div class="exp-subhead">
-                    <span class="exp-subhead-title">7-agent online Bayesian calibration</span>
+                    <span class="exp-subhead-title">8-agent online Bayesian calibration</span>
                     <span id="ai-learning-updates" class="mono muted">0 updates</span>
                   </div>
                   <div class="table-scroll">
@@ -1064,6 +1064,7 @@
                     <span class="badge pos">Open/Close Bell Guard · 09:30–09:45 &amp; 15:50–16:00 ET</span>
                     <span class="badge pos">FOMC &amp; 24h Earnings Blackout</span>
                     <span class="badge gold">VIX Vol-Targeting &amp; 30% Sector Cap</span>
+                    <span id="tca-maker-badge" class="badge gold">Quarter-Kelly &amp; Passive Maker Router · Active</span>
                   </div>
                 </div>
               </div>
@@ -1371,10 +1372,16 @@
                 <input id="bt-shorting" class="checkbox-pill" type="checkbox" checked />
               </label>
             </div>
-            <button id="btn-run-backtest" class="btn btn-primary" type="submit" style="margin-left:auto;">
-              <span data-icon="play"></span>
-              <span>Run backtest</span>
-            </button>
+            <div class="bt-actions-group">
+              <button id="btn-run-walkforward" class="btn" type="button">
+                <span data-icon="shieldCheck"></span>
+                <span>Walk-Forward + Monte-Carlo</span>
+              </button>
+              <button id="btn-run-backtest" class="btn btn-primary" type="submit">
+                <span data-icon="play"></span>
+                <span>Run backtest</span>
+              </button>
+            </div>
           </form>
 
           <!-- Institutional Tear-Sheet KPI Row -->
@@ -1432,6 +1439,60 @@
             <div class="panel-body">
               <div class="bt-canvas-wrap">
                 <canvas id="backtest-canvas"></canvas>
+              </div>
+            </div>
+          </div>
+
+          <!-- Institutional Walk-Forward OOS & 500-Path Monte-Carlo Stress Test -->
+          <div id="bt-wf-panel" class="panel bt-wf-panel">
+            <div class="panel-header">
+              <div class="panel-title-stack">
+                <span class="panel-title">
+                  <span data-icon="shieldCheck" data-icon-size="14" class="gold"></span>
+                  <span>Walk-Forward OOS &amp; 500-Path Monte-Carlo Stress Test</span>
+                </span>
+                <span class="panel-subtitle">Bailey &amp; L&oacute;pez de Prado Deflated Sharpe Ratio, 3-fold out-of-sample stability &amp; tail drawdown</span>
+              </div>
+              <span id="wf-verdict-badge" class="badge">Ready to validate</span>
+            </div>
+            <div class="panel-body bt-wf-body">
+              <div class="bt-wf-kpis">
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Deflated Sharpe prob (DSR)</span>
+                  <span id="wf-dsr" class="mini-kpi-val mono">--</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Walk-Forward efficiency</span>
+                  <span id="wf-eff" class="mini-kpi-val mono">--</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Monte-Carlo P(Profit) · 500x</span>
+                  <span id="wf-mc-prob" class="mini-kpi-val mono">--</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">95th-pct worst-case DD</span>
+                  <span id="wf-mc-dd95" class="mini-kpi-val mono neg">--</span>
+                </div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table compact-table">
+                  <thead>
+                    <tr>
+                      <th>OOS Fold</th>
+                      <th class="right">Bars</th>
+                      <th class="right">OOS Return</th>
+                      <th class="right">Buy &amp; Hold</th>
+                      <th class="right">OOS Alpha</th>
+                      <th class="right">OOS Sharpe</th>
+                      <th class="right">Trades</th>
+                    </tr>
+                  </thead>
+                  <tbody id="wf-folds-tbody">
+                    <tr>
+                      <td colspan="7" class="empty-state">Click &ldquo;Walk-Forward + Monte-Carlo&rdquo; to stress-test out-of-sample stability and overfitting risk.</td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -1601,6 +1662,6 @@
   <!-- Quiet Toast Notification Container -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js?v=4.0"></script>
+  <script type="module" src="/static/js/app.js?v=5.0"></script>
 </body>
 </html>

@@ -4632,3 +4632,38 @@ a {
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   v5.0 Walk-Forward OOS & 500-Path Monte-Carlo Stress Test Panel
+   ========================================================================== */
+
+.bt-actions-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.bt-wf-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.bt-wf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bt-wf-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1100px) {
+  .bt-wf-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

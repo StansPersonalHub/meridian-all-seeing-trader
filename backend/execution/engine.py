@@ -114,6 +114,7 @@ class TradingEngine:
         from backend.data.options_flow import OptionsFlowAnalyzer
         from backend.data.sec_filings import SECFilingsScanner
         from backend.execution.alpaca_paper import AlpacaPaperClient
+        from backend.execution.limit_router import PassiveLimitRouter
         from backend.notifications.alerts import NotificationManager
 
         self.alpaca_paper = AlpacaPaperClient()
@@ -122,6 +123,7 @@ class TradingEngine:
         self.event_calendar = EventCalendarGuard()
         self.options_flow = OptionsFlowAnalyzer()
         self.notifier = NotificationManager()
+        self.limit_router = PassiveLimitRouter()
         self.relative_strength: dict[str, dict[str, Any]] = {}
         self._last_daily_summary_date: str = ""
 
@@ -718,6 +720,7 @@ class TradingEngine:
                         ai_brain=self.ai_brain,
                         record_ai_stats=True,
                         relative_strength=self.relative_strength.get(sym),
+                        options_flow=self.options_flow.get_cached(sym),
                     )
                     self.signals[sym] = sig
                     # Emit concise plain-language AI reasoning ('Why I acted / Why I waited')
@@ -874,8 +877,17 @@ class TradingEngine:
             if ai_learned:
                 self._persist_ai_brain()
 
-            # 3. Evaluate portfolio risk state
+            # 3. Evaluate portfolio risk state & settle any touched passive Maker limit orders
             risk_state = self._current_risk_state_unlocked()
+            maker_trades = self._poll_passive_limits_unlocked(
+                ticks=ticks,
+                orderbooks=orderbooks,
+                macro=macro,
+                now=now,
+            )
+            if maker_trades:
+                trades_this_cycle.extend(maker_trades)
+                risk_state = self._current_risk_state_unlocked()
 
             # 4. Autonomous entry evaluation (sorted by highest conviction score first)
             if self.config.autonomous_enabled and not risk_state.kill_switch_active:
@@ -1206,6 +1218,110 @@ class TradingEngine:
                 except Exception as exc:
                     logger.warning("Failed appending EQUITY_SNAPSHOT audit event: %s", exc)
 
+    def _poll_passive_limits_unlocked(
+        self,
+        ticks: dict[str, Any],
+        orderbooks: dict[str, OrderBook],
+        macro: MacroContext,
+        now: float,
+    ) -> list[TradeRecord]:
+        """Settle any resting passive Maker limit orders whose live price touched limit_price (caller holds _state_lock)."""
+        if not self.limit_router.pending:
+            return []
+        filled_orders, expired_orders = self.limit_router.poll_fills(
+            ticks=ticks,
+            now=now,
+            taker_fee_bps=float(self.config.taker_fee_bps),
+            maker_fee_bps=float(self.config.maker_fee_bps),
+        )
+        for exp_ord in expired_orders:
+            self._emit_thought(
+                stage="PAPER_EXEC",
+                symbol=exp_ord.symbol,
+                headline=f"Passive limit expired unfilled: {exp_ord.side} {exp_ord.symbol} @ {exp_ord.limit_price:.2f}",
+                detail="Why: Live market moved away before touching our passive bid/ask. Cancelled cleanly to avoid chasing spread.",
+                sentiment="neutral",
+                dedupe_s=30.0,
+            )
+
+        executed_trades: list[TradeRecord] = []
+        for order in filled_orders:
+            spec = self.market_feed.get_spec(order.symbol)
+            if spec is None or order.symbol in self.broker.positions:
+                continue
+            trade = self.broker.open_position(
+                symbol=order.symbol,
+                side=order.side,
+                quantity=order.quantity,
+                ref_price=order.ref_mid_price,
+                stop_loss=order.stop_loss,
+                take_profit=order.take_profit,
+                config=self.config,
+                orderbook=orderbooks.get(order.symbol),
+                strategy_source="meridian_ai_maker",
+                entry_score=order.entry_score,
+                rationale=f"[MAKER LIMIT] {order.rationale}",
+                agent_contributions=order.agent_contributions,
+                atr=order.atr,
+                now=now,
+                entry_regime=order.entry_regime,
+                entry_agent_votes=order.entry_agent_votes,
+                experiment_id=self.experiment.experiment_id,
+                is_maker_fill=True,
+                maker_limit_price=order.limit_price,
+            )
+            if trade is None:
+                continue
+            executed_trades.append(trade)
+            self.storage.save_trade(trade)
+            self._persist_account_state()
+            sig = self.signals.get(order.symbol)
+            try:
+                self.experiment.append_event(
+                    "TRADE_OPENED",
+                    self._build_trade_open_payload(trade, sig, macro, source="autonomous_maker_limit"),
+                )
+            except Exception as exc:
+                logger.warning("Failed appending maker TRADE_OPENED audit event: %s", exc)
+            self._append_decision(
+                DecisionLogEntry(
+                    timestamp=now,
+                    symbol=order.symbol,
+                    regime=order.entry_regime,
+                    composite_score=order.entry_score,
+                    action=sig.action if sig else ("BUY" if order.side == "LONG" else "SELL"),
+                    executed=True,
+                    reason=f"MAKER LIMIT fill {order.side} {order.quantity} @ {trade.fill_price:.{spec.price_decimals}f} (0.0 bps slip)",
+                    ai_verdict="APPROVE",
+                    expected_edge_bps=order.expected_edge_bps,
+                )
+            )
+            self._emit_thought(
+                stage="PAPER_EXEC",
+                symbol=order.symbol,
+                headline=f"PAPER MAKER FILL · {order.side} {order.symbol} {order.quantity} @ {trade.fill_price:.{spec.price_decimals}f}",
+                detail=f"Why I acted: Passive inside-spread limit filled at {trade.fill_price:.{spec.price_decimals}f} (0.00 bps adverse slip, {self.config.maker_fee_bps:.1f} bps maker fee). {order.rationale}",
+                sentiment="pos" if order.side == "LONG" else "neg",
+                metrics={"score": round(order.entry_score, 1), "ev_bps": round(order.expected_edge_bps, 1)},
+                dedupe_s=0.0,
+            )
+            if spec.asset_class == "equity" and self.alpaca_paper.is_configured:
+                self._schedule_alpaca_paper_mirror(order.symbol, order.side, order.quantity, trade.id)
+            self._schedule_alert(
+                self.notifier.notify_trade_opened(
+                    symbol=order.symbol,
+                    side=order.side,
+                    qty=order.quantity,
+                    fill_price=trade.fill_price,
+                    stop_loss=order.stop_loss,
+                    take_profit=order.take_profit,
+                    slippage_bps=0.0,
+                    why=f"[MAKER LIMIT] {order.rationale}",
+                    vol_mult=order.vol_mult,
+                )
+            )
+        return executed_trades
+
     def _execute_autonomous_entry_unlocked(
         self,
         sym: str,
@@ -1216,9 +1332,11 @@ class TradingEngine:
         macro: MacroContext,
         now: float,
     ) -> TradeRecord | None:
-        """Size, risk-check, execute, persist, and audit-log an approved autonomous trade (caller holds _state_lock)."""
+        """Size (Quarter-Kelly + correlation-adjusted), risk-check, route (Passive Maker or Market Taker), persist, and audit-log."""
         spec = self.market_feed.get_spec(sym)
         if spec is None:
+            return None
+        if sym in self.limit_router.pending:
             return None
         nav = self.broker.get_nav()
         gross_exp = self.broker.get_gross_exposure()
@@ -1226,25 +1344,12 @@ class TradingEngine:
 
         from backend.strategies.cross_sectional import compute_return_correlation, get_sector_cluster
 
-        raw_qty = self.risk_manager.compute_position_size(
-            nav=nav,
-            cash=self.broker.cash,
-            entry_price=entry_ref,
-            stop_loss=sig.stop_loss,
-            signal_confidence=sig.confidence,
-            current_gross_exposure=gross_exp,
-            config=self.config,
-            fx_rate=fx_rate,
-            vix=macro.vix,
-        )
-        qty = round(raw_qty, spec.qty_decimals)
-        notional_acct = (qty * entry_ref) / fx_rate if fx_rate > 0.0 else qty * entry_ref
-
-        # Compute live sector cluster exposure and empirical pairwise return correlation against open same-side positions
+        # Compute live sector cluster exposure and empirical pairwise return correlations against open same-side positions
         sector_cluster = get_sector_cluster(sym, spec)
         current_sector_exp = 0.0
         max_same_side_corr = 0.0
         corr_with_sym: str | None = None
+        same_side_corrs: list[float] = []
         cand_bars = (
             self.market_feed.get_cached_candles(sym, "1h")
             or self.market_feed.get_cached_candles(sym, "5m")
@@ -1262,9 +1367,28 @@ class TradingEngine:
                 )
                 if open_bars:
                     corr = compute_return_correlation(cand_bars, open_bars)
+                    if corr > 0.0:
+                        same_side_corrs.append(corr)
                     if corr > max_same_side_corr:
                         max_same_side_corr = corr
                         corr_with_sym = open_sym
+
+        raw_qty = self.risk_manager.compute_position_size(
+            nav=nav,
+            cash=self.broker.cash,
+            entry_price=entry_ref,
+            stop_loss=sig.stop_loss,
+            signal_confidence=sig.confidence,
+            current_gross_exposure=gross_exp,
+            config=self.config,
+            fx_rate=fx_rate,
+            vix=macro.vix,
+            take_profit=sig.take_profit,
+            expected_edge_bps=sig.expected_edge_bps,
+            same_side_correlations=same_side_corrs,
+        )
+        qty = round(raw_qty, spec.qty_decimals)
+        notional_acct = (qty * entry_ref) / fx_rate if fx_rate > 0.0 else qty * entry_ref
 
         risk_state = self._current_risk_state_unlocked()
         allowed, reason = self.risk_manager.can_open_position(
@@ -1307,6 +1431,59 @@ class TradingEngine:
 
         agent_contribs = {v.agent_name: v.weighted_contribution for v in sig.agents}
         agent_votes = {v.agent_name: v.score for v in sig.agents}
+        rationale_txt = sig.ai_thesis or sig.rationale or f"Autonomous {side} entry ({sig.composite_score:+.1f})"
+
+        # Smart Order Router: rest a passive MAKER limit when spread is meaningful (> 3.5 bps)
+        # and urgency is non-extreme (|score| < 62); cross immediately on ultra-tight <= 3.5 bps markets.
+        tick_for_sor = self.market_feed.get_tick(sym)
+        live_spread_bps = (
+            float(orderbook.spread_bps)
+            if (orderbook is not None and orderbook.spread_bps > 0.0)
+            else (float(tick_for_sor.spread_bps) if tick_for_sor is not None else 0.0)
+        )
+        if (
+            bool(getattr(self.config, "passive_limit_execution", True))
+            and abs(sig.composite_score) < 62.0
+            and live_spread_bps > 3.5
+        ):
+            lim_px, ref_mid = self.limit_router.compute_passive_limit_price(
+                side=side,
+                tick=tick_for_sor,
+                orderbook=orderbook,
+                price_decimals=spec.price_decimals,
+            )
+            if lim_px > 0.0:
+                pending_ord = self.limit_router.submit_limit(
+                    symbol=sym,
+                    side=side,
+                    quantity=qty,
+                    limit_price=lim_px,
+                    ref_mid_price=ref_mid,
+                    stop_loss=sig.stop_loss,
+                    take_profit=sig.take_profit,
+                    atr=sig.atr,
+                    entry_score=sig.composite_score,
+                    entry_regime=sig.regime,
+                    rationale=rationale_txt,
+                    agent_contributions=agent_contribs,
+                    entry_agent_votes=agent_votes,
+                    expected_edge_bps=sig.expected_edge_bps,
+                    vol_mult=risk_state.vol_target_multiplier,
+                    now=now,
+                    ttl_seconds=float(getattr(self.config, "limit_order_ttl_seconds", 45)),
+                )
+                if pending_ord is not None:
+                    self._emit_thought(
+                        stage="PAPER_EXEC",
+                        symbol=sym,
+                        headline=f"Resting passive MAKER limit · {side} {sym} {qty} @ {lim_px:.{spec.price_decimals}f}",
+                        detail=f"Why: Placing post-only inside-spread limit (TTL {int(self.config.limit_order_ttl_seconds)}s) instead of crossing spread to save fees & slippage.",
+                        sentiment="gold",
+                        metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1)},
+                        dedupe_s=30.0,
+                    )
+                    return None
+
         trade = self.broker.open_position(
             symbol=sym,
             side=side,
@@ -1318,7 +1495,7 @@ class TradingEngine:
             orderbook=orderbook,
             strategy_source="meridian_ai_ensemble",
             entry_score=sig.composite_score,
-            rationale=sig.ai_thesis or sig.rationale or f"Autonomous {side} entry ({sig.composite_score:+.1f})",
+            rationale=rationale_txt,
             agent_contributions=agent_contribs,
             atr=sig.atr,
             now=now,
@@ -1372,7 +1549,7 @@ class TradingEngine:
                 stop_loss=sig.stop_loss,
                 take_profit=sig.take_profit,
                 slippage_bps=trade.slippage_bps,
-                why=sig.ai_thesis or sig.rationale or f"Autonomous {side} entry",
+                why=rationale_txt,
                 vol_mult=risk_state.vol_target_multiplier,
             )
         )
@@ -1595,6 +1772,7 @@ class TradingEngine:
             "diagnostics": diagnostics,
             "notifications": self.notifier.get_status(),
             "options_flow": self.options_flow.get_all_cached(),
+            "limit_router": self.limit_router.get_status(),
             "alpaca_paper": self.alpaca_paper.get_status(),
             "sec_filings_stats": dict(self.sec_filings.last_scan_stats),
             "upcoming_blackouts": self.event_calendar.get_upcoming_blackouts(now=now),
@@ -1972,6 +2150,7 @@ class TradingEngine:
             closed_trades: list[TradeRecord] = []
 
             if activate:
+                self.limit_router.cancel_all()
                 open_meta = {
                     sym: (pos.entry_regime, dict(pos.entry_agent_votes))
                     for sym, pos in self.broker.positions.items()
@@ -2067,6 +2246,7 @@ class TradingEngine:
             raise ValueError("Initial capital must be at least 100")
 
         async with self._state_lock:
+            self.limit_router.cancel_all()
             self.storage.clear_paper_account()
             self.risk_manager.reset()
             self.broker.reset(initial_capital=cap, currency=self.config.currency)
@@ -2098,6 +2278,7 @@ class TradingEngine:
         macro = self.market_feed.get_macro_context()
 
         async with self._state_lock:
+            self.limit_router.cancel_all()
             self.storage.clear_paper_account()
             self.risk_manager.reset()
             self.config.currency = "EUR"
@@ -2248,6 +2429,39 @@ class TradingEngine:
 
         return await asyncio.to_thread(
             self.backtest_engine.run, req, candles, benchmark_candles
+        )
+
+    async def run_walk_forward(self, req: BacktestRequest) -> dict[str, Any]:
+        """Run institutional 3-fold Walk-Forward OOS validation, Deflated Sharpe Ratio & 500-path Monte-Carlo stress test."""
+        from backend.backtest.walk_forward import run_walk_forward_validation
+
+        spec = self.market_feed.get_spec(req.symbol)
+        if spec is None:
+            raise ValueError(f"Unknown symbol: {req.symbol}")
+
+        candles = await self.market_feed.fetch_candles(
+            req.symbol, timeframe=req.timeframe, limit=300
+        )
+        if not candles:
+            candles = self.market_feed.get_cached_candles(req.symbol, req.timeframe)
+        if len(candles) < 30:
+            raise ValueError(
+                f"Insufficient historical candles for {req.symbol} ({req.timeframe}): got {len(candles)}"
+            )
+
+        benchmark_candles: list[Candle] | None = None
+        bench_sym = "SPY" if spec.asset_class == "equity" else "BTC-USD"
+        if req.symbol != bench_sym and bench_sym in SYMBOL_MAP:
+            benchmark_candles = await self.market_feed.fetch_candles(
+                bench_sym, timeframe=req.timeframe, limit=300
+            )
+            if not benchmark_candles:
+                benchmark_candles = (
+                    self.market_feed.get_cached_candles(bench_sym, req.timeframe) or None
+                )
+
+        return await asyncio.to_thread(
+            run_walk_forward_validation, req, candles, benchmark_candles, 3, 500
         )
 
     # ------------------------------------------------------------------
