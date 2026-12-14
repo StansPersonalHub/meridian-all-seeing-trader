@@ -322,6 +322,7 @@ class OmniscienceRadar:
         self._sec_lock = asyncio.Lock()
         self._sec_loaded_at: float = 0.0
         self.ticker_to_company: dict[str, dict[str, str]] = {}
+        self.cik_to_company: dict[str, dict[str, str]] = {}
         self.name_to_ticker: dict[str, str] = {}
         self._phrase_patterns: list[tuple[str, str]] = []
         self._yahoo_sem = asyncio.Semaphore(6)
@@ -346,6 +347,7 @@ class OmniscienceRadar:
                 resp.raise_for_status()
                 raw = resp.json()
                 t2c: dict[str, dict[str, str]] = {}
+                c2c: dict[str, dict[str, str]] = {}
                 n2t: dict[str, str] = {}
                 for entry in raw.values():
                     ticker = str(entry.get("ticker", "")).strip().upper()
@@ -353,7 +355,10 @@ class OmniscienceRadar:
                     cik_str = str(entry.get("cik_str", "")).zfill(10)
                     if not ticker or not title:
                         continue
-                    t2c[ticker] = {"symbol": ticker, "company_name": title, "cik": cik_str}
+                    info = {"symbol": ticker, "company_name": title, "cik": cik_str}
+                    t2c[ticker] = info
+                    if cik_str not in c2c:
+                        c2c[cik_str] = info
                     cleaned = _clean_company_name(title)
                     if (
                         len(cleaned) >= 5
@@ -395,11 +400,13 @@ class OmniscienceRadar:
                         n2t[tokens[0]] = ticker
 
                 self.ticker_to_company = t2c
+                self.cik_to_company = c2c
                 self.name_to_ticker = n2t
                 self._sec_loaded_at = now
                 logger.info(
-                    "OmniscienceRadar indexed %d official SEC EDGAR public companies (%d name aliases)",
+                    "OmniscienceRadar indexed %d official SEC EDGAR public companies (%d CIKs, %d name aliases)",
                     len(t2c),
+                    len(c2c),
                     len(n2t),
                 )
             except Exception as exc:
@@ -638,6 +645,7 @@ class OmniscienceRadar:
         llm_strategist: LLMStrategist | None = None,
         promoted_symbols: set[str] | None = None,
         max_discoveries: int = 14,
+        sec_filings: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Run full All-Seeing Eye scan across 10,338 SEC stocks + 12 causal supply-chain themes."""
         now = time.time()
@@ -797,6 +805,66 @@ class OmniscienceRadar:
                 }
 
         # ------------------------------------------------------------------
+        # 2b. Official SEC EDGAR Live Form 4 Insider Clusters & Form 8-K Material Events
+        # ------------------------------------------------------------------
+        for filing in (sec_filings or [])[:12]:
+            sym = str(filing.get("symbol", "")).strip().upper()
+            if not sym:
+                continue
+            kind = str(filing.get("signal_kind", "SEC_8K_EVENT"))
+            is_cluster = kind == "SEC_FORM4_CLUSTER"
+            cluster_cnt = int(filing.get("cluster_count", 1))
+            f_sent = float(filing.get("sentiment", 0.25))
+            direction = str(filing.get("direction", "LONG"))
+            gem_bonus = 8.0 if sym not in SYMBOL_MAP else 0.0
+            if is_cluster:
+                base_score = min(93.0, 74.0 + gem_bonus + min(10.0, cluster_cnt * 3.0))
+                theme_lbl = f"SEC Form 4 Insider Cluster · {sym}"
+                chain = (
+                    f"Primary US SEC EDGAR Form 4 Cluster ({cluster_cnt} concurrent insider filings) -> "
+                    f"Official issuer {filing.get('company_name', sym)} ({sym}, CIK {filing.get('cik', '')}) "
+                    f"flagged ahead of mainstream media."
+                )
+            elif kind == "SEC_8K_EVENT":
+                base_score = min(90.0, 68.0 + gem_bonus + abs(f_sent) * 18.0)
+                items_list = filing.get("items") or []
+                item_tag = f"Item {items_list[0]}" if items_list else "Material Filing"
+                theme_lbl = f"SEC Form 8-K ({item_tag}) · {sym}"
+                raw_sum = str(filing.get("summary", "")).strip()
+                if len(raw_sum) > 155:
+                    raw_sum = raw_sum[:152].rsplit(" ", 1)[0].rstrip(" ,;:-") + "..."
+                chain = (
+                    f"Primary US SEC EDGAR Form 8-K ({item_tag}) -> {raw_sum} "
+                    f"[{sym}, CIK {filing.get('cik', '')}]."
+                )
+            else:
+                continue  # Single routine Form 4 without cluster is lower signal; focus on clusters & 8-Ks
+
+            existing = candidates.get(sym)
+            if existing is None or base_score > existing["base_score"]:
+                headline = str(filing.get("headline", f"SEC Filing: {sym}"))
+                candidates[sym] = {
+                    "symbol": sym,
+                    "company_name": str(filing.get("company_name", sym)),
+                    "cik": str(filing.get("cik", "")),
+                    "discovery_type": kind,
+                    "theme": theme_lbl,
+                    "direction": direction,
+                    "base_score": base_score,
+                    "causal_chain": chain,
+                    "trigger_headlines": [headline],
+                    "trigger_articles": [
+                        {
+                            "title": headline,
+                            "source": str(filing.get("source", "SEC EDGAR")),
+                            "sentiment": round(f_sent, 3),
+                            "published_at": float(filing.get("filed_at", now)),
+                        }
+                    ],
+                    "order": 1,
+                }
+
+        # ------------------------------------------------------------------
         # 3. Optional Free-Form LLM Reasoning Pass (Ollama / Gemini / OpenAI)
         # ------------------------------------------------------------------
         llm_discoveries = await self._run_llm_freeform_discovery(news_items, llm_strategist)
@@ -824,6 +892,9 @@ class OmniscienceRadar:
             if q is None:
                 continue
             sym = cand["symbol"]
+            # Institutional quality gate: never clutter Radar or Causal Flow with illiquid sub-$5 penny stocks
+            if not q.get("is_liquid", True) and sym not in SYMBOL_MAP:
+                continue
             chg_1d = q["change_1d_pct"]
             chg_5d = q["change_5d_pct"]
             chg_1m = q["change_1m_pct"]

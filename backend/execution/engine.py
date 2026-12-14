@@ -110,10 +110,15 @@ class TradingEngine:
         self.latest_radar: dict[str, Any] = {}
         self.RADAR_INTERVAL_S = 180.0
 
+        from backend.data.event_calendar import EventCalendarGuard
+        from backend.data.sec_filings import SECFilingsScanner
         from backend.execution.alpaca_paper import AlpacaPaperClient
 
         self.alpaca_paper = AlpacaPaperClient()
         self.market_feed.alpaca_client = self.alpaca_paper
+        self.sec_filings = SECFilingsScanner()
+        self.event_calendar = EventCalendarGuard()
+        self.relative_strength: dict[str, dict[str, Any]] = {}
 
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
@@ -496,7 +501,14 @@ class TradingEngine:
             self._persist_ai_brain()
             self._persist_config()
 
-        for closer in (self.market_feed.close, self.news_engine.close, self.radar.close, self.alpaca_paper.close):
+        for closer in (
+            self.market_feed.close,
+            self.news_engine.close,
+            self.radar.close,
+            self.alpaca_paper.close,
+            self.sec_filings.close,
+            self.event_calendar.close,
+        ):
             try:
                 await closer()
             except Exception as exc:
@@ -567,7 +579,7 @@ class TradingEngine:
                 logger.warning("Error in _news_loop: %s", exc)
 
     async def _macro_and_htf_loop(self) -> None:
-        """Refresh 15m/1h higher-timeframe candles and live macro context (FX, Fear&Greed, breadth) every 60s."""
+        """Refresh 15m/1h higher-timeframe candles, live macro context, and cached equity earnings calendar."""
         while self._running:
             await asyncio.sleep(self.MACRO_HTF_INTERVAL_S)
             try:
@@ -576,6 +588,13 @@ class TradingEngine:
                 macro = await self.market_feed.refresh_macro(avg_sent)
                 async with self._state_lock:
                     self.broker.set_fx_rate(macro.eur_usd_rate)
+                # Refresh scheduled corporate earnings dates (12h cache per symbol, ultra-light)
+                eq_syms = [s.symbol for s in self.market_feed.all_specs() if s.asset_class == "equity"]
+                if eq_syms:
+                    await asyncio.gather(
+                        *(self.event_calendar.refresh_earnings_for_symbol(sym) for sym in eq_syms[:18]),
+                        return_exceptions=True,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -598,11 +617,20 @@ class TradingEngine:
             ticks = self.market_feed.get_all_ticks()
 
         orderbooks: dict[str, OrderBook] = {}
+        candles_1h_map: dict[str, list[Candle]] = {}
         active_specs = self.market_feed.all_specs()
         for spec in active_specs:
             ob = self.market_feed.get_orderbook(spec.symbol)
             if ob is not None:
                 orderbooks[spec.symbol] = ob
+            c1h = self.market_feed.get_cached_candles(spec.symbol, "1h")
+            if c1h:
+                candles_1h_map[spec.symbol] = c1h
+
+        # Compute live Cross-Sectional Relative Strength rankings (Equities vs SPY, Crypto vs BTC)
+        from backend.strategies.cross_sectional import compute_cross_sectional_ranks
+
+        self.relative_strength = compute_cross_sectional_ranks(ticks, candles_1h_map)
 
         btc_candles = self.market_feed.get_cached_candles("BTC-USD", "5m")
         spy_candles = self.market_feed.get_cached_candles("SPY", "5m")
@@ -631,7 +659,7 @@ class TradingEngine:
                 ob = orderbooks.get(sym)
                 sentiment = self.news_engine.get_symbol_sentiment(sym)
                 candles_15m = self.market_feed.get_cached_candles(sym, "15m")
-                candles_1h = self.market_feed.get_cached_candles(sym, "1h")
+                candles_1h = candles_1h_map.get(sym) or []
                 if spec.asset_class == "equity":
                     benchmark_candles = spy_candles if sym != "SPY" else None
                 else:
@@ -650,6 +678,7 @@ class TradingEngine:
                         macro_context=macro,
                         ai_brain=self.ai_brain,
                         record_ai_stats=True,
+                        relative_strength=self.relative_strength.get(sym),
                     )
                     self.signals[sym] = sig
                     # Emit concise plain-language AI reasoning ('Why I acted / Why I waited')
@@ -865,14 +894,53 @@ class TradingEngine:
                             )
                             continue
 
+                    # Institutional Earnings & FOMC Macro Blackout Guard (prevents binary overnight gap risk)
+                    is_blackout, blackout_reason = self.event_calendar.check_entry_blackout(
+                        symbol=sym,
+                        asset_class=spec.asset_class,
+                        now=now,
+                        earnings_blackout_hours=float(self.config.earnings_blackout_hours),
+                        fomc_blackout_enabled=bool(self.config.fomc_blackout_enabled),
+                    )
+                    if is_blackout:
+                        self._append_decision(
+                            DecisionLogEntry(
+                                timestamp=now,
+                                symbol=sym,
+                                regime=sig.regime,
+                                composite_score=sig.composite_score,
+                                action=sig.action,
+                                executed=False,
+                                reason=blackout_reason,
+                                ai_verdict="VETO_RISK",
+                                expected_edge_bps=sig.expected_edge_bps,
+                            ),
+                            dedupe_seconds=120.0,
+                        )
+                        if abs(sig.composite_score) >= self.config.entry_threshold:
+                            self._emit_thought(
+                                stage="EV_GATE",
+                                symbol=sym,
+                                headline=f"Blackout guard blocked {sym} — avoiding binary gap risk",
+                                detail=f"Why I waited: {blackout_reason}.",
+                                sentiment="gold",
+                                dedupe_s=600.0,
+                            )
+                        continue
+
+                    # VIX Crisis Cash-First discipline: demand stronger conviction (+6 pts) in extreme volatility
+                    effective_entry_th = float(self.config.entry_threshold) + (
+                        6.0 if risk_state.vol_target_multiplier <= 0.45 else 0.0
+                    )
+
                     side: PositionSide | None = None
                     if (
-                        sig.composite_score >= self.config.entry_threshold
+                        sig.composite_score >= effective_entry_th
                         and sig.action in ("BUY", "STRONG_BUY")
                     ):
                         side = "LONG"
                     elif (
-                        sig.composite_score <= -self.config.entry_threshold
+                        sig.composite_score <= -effective_entry_th
                         and sig.action in ("SELL", "STRONG_SELL")
                     ):
                         if not self.config.allow_shorting:
@@ -1102,6 +1170,8 @@ class TradingEngine:
         gross_exp = self.broker.get_gross_exposure()
         fx_rate = self.broker._effective_fx()
 
+        from backend.strategies.cross_sectional import compute_return_correlation, get_sector_cluster
+
         raw_qty = self.risk_manager.compute_position_size(
             nav=nav,
             cash=self.broker.cash,
@@ -1111,9 +1181,36 @@ class TradingEngine:
             current_gross_exposure=gross_exp,
             config=self.config,
             fx_rate=fx_rate,
+            vix=macro.vix,
         )
         qty = round(raw_qty, spec.qty_decimals)
         notional_acct = (qty * entry_ref) / fx_rate if fx_rate > 0.0 else qty * entry_ref
+
+        # Compute live sector cluster exposure and empirical pairwise return correlation against open same-side positions
+        sector_cluster = get_sector_cluster(sym, spec)
+        current_sector_exp = 0.0
+        max_same_side_corr = 0.0
+        corr_with_sym: str | None = None
+        cand_bars = (
+            self.market_feed.get_cached_candles(sym, "1h")
+            or self.market_feed.get_cached_candles(sym, "5m")
+            or []
+        )
+        for open_sym, open_pos in self.broker.positions.items():
+            open_spec = self.market_feed.get_spec(open_sym)
+            if get_sector_cluster(open_sym, open_spec) == sector_cluster:
+                current_sector_exp += abs(float(open_pos.notional_value))
+            if open_pos.side == side and cand_bars:
+                open_bars = (
+                    self.market_feed.get_cached_candles(open_sym, "1h")
+                    or self.market_feed.get_cached_candles(open_sym, "5m")
+                    or []
+                )
+                if open_bars:
+                    corr = compute_return_correlation(cand_bars, open_bars)
+                    if corr > max_same_side_corr:
+                        max_same_side_corr = corr
+                        corr_with_sym = open_sym
 
         risk_state = self._current_risk_state_unlocked()
         allowed, reason = self.risk_manager.can_open_position(
@@ -1123,6 +1220,10 @@ class TradingEngine:
             positions=self.broker.positions,
             config=self.config,
             nav=nav,
+            sector_cluster=sector_cluster,
+            current_sector_exposure=current_sector_exp,
+            max_same_side_correlation=max_same_side_corr,
+            correlated_with_symbol=corr_with_sym,
         )
         if not allowed:
             self._append_decision(
@@ -1139,6 +1240,15 @@ class TradingEngine:
                 ),
                 dedupe_seconds=15.0,
             )
+            if "Sector cap" in reason or "Correlation cap" in reason:
+                self._emit_thought(
+                    stage="EV_GATE",
+                    symbol=sym,
+                    headline=f"Portfolio guard blocked {side} {sym} — avoiding concentrated bet",
+                    detail=f"Why I waited: {reason}. Keeping portfolio diversified across uncorrelated themes.",
+                    sentiment="gold",
+                    dedupe_s=300.0,
+                )
             return None
 
         agent_contribs = {v.agent_name: v.weighted_contribution for v in sig.agents}
@@ -1192,7 +1302,7 @@ class TradingEngine:
             stage="PAPER_EXEC",
             symbol=sym,
             headline=f"PAPER ONLY · OPEN {side} {sym} {qty} @ {trade.fill_price:.{spec.price_decimals}f}",
-            detail=f"Why I acted: {sig.ai_thesis or sig.rationale} (SL {sig.stop_loss:.{spec.price_decimals}f} / TP {sig.take_profit:.{spec.price_decimals}f} · {trade.slippage_bps:.2f} bps slip)",
+            detail=f"Why I acted: {sig.ai_thesis or sig.rationale} (SL {sig.stop_loss:.{spec.price_decimals}f} / TP {sig.take_profit:.{spec.price_decimals}f} · {trade.slippage_bps:.2f} bps slip · VIX {risk_state.vol_target_multiplier:.2f}x)",
             sentiment="pos" if side == "LONG" else "neg",
             metrics={"score": round(sig.composite_score, 1), "ev_bps": round(sig.expected_edge_bps, 1)},
             dedupe_s=0.0,
@@ -1221,14 +1331,29 @@ class TradingEngine:
             pass
 
     def _current_risk_state_unlocked(self) -> RiskState:
+        from backend.strategies.cross_sectional import get_sector_cluster
+
+        nav = self.broker.get_nav()
+        sector_totals: dict[str, float] = {}
+        for open_sym, open_pos in self.broker.positions.items():
+            cluster = get_sector_cluster(open_sym, self.market_feed.get_spec(open_sym))
+            sector_totals[cluster] = sector_totals.get(cluster, 0.0) + abs(float(open_pos.notional_value))
+        sector_pcts = (
+            {k: round((v / nav) * 100.0, 2) for k, v in sector_totals.items() if v > 0.0}
+            if nav > 0.0
+            else {}
+        )
+        macro = self.market_feed.get_macro_context()
         return self.risk_manager.evaluate_risk_state(
-            nav=self.broker.get_nav(),
+            nav=nav,
             day_start_nav=self.broker.day_start_nav,
             peak_nav=self.broker.peak_nav,
             positions=self.broker.positions,
             kill_switch_active=self.broker.kill_switch_active,
             config=self.config,
             historical_max_drawdown_pct=self.broker.get_max_drawdown_pct(),
+            vix=macro.vix,
+            sector_exposures_pct=sector_pcts,
         )
 
     # ------------------------------------------------------------------
@@ -1377,6 +1502,9 @@ class TradingEngine:
             "ai_brain": ai_status.model_dump(),
             "experiment": exp_status.model_dump(),
             "alpaca_paper": self.alpaca_paper.get_status(),
+            "sec_filings_stats": dict(self.sec_filings.last_scan_stats),
+            "upcoming_blackouts": self.event_calendar.get_upcoming_blackouts(now=now),
+            "relative_strength": dict(self.relative_strength),
             "recent_audit_log": self.experiment.get_audit_log(limit=30),
             "memory_graph": self.memory_graph.get_stats(),
             "graph_topology": self.memory_graph.get_graph_topology(limit_nodes=72),
@@ -2208,6 +2336,15 @@ class TradingEngine:
             except Exception:
                 news_items = []
 
+        # Ensure 10,338 SEC issuer directory is indexed before scanning live Form 4 & Form 8-K Atom feeds
+        await self.radar.ensure_sec_directory()
+        live_sec_filings: list[dict[str, Any]] = []
+        if getattr(self.config, "sec_filings_enabled", True) and self.radar.cik_to_company:
+            try:
+                live_sec_filings = await self.sec_filings.scan_filings(self.radar.cik_to_company)
+            except Exception as exc:
+                logger.debug("SEC Form 4/8-K scan skipped: %s", exc)
+
         promoted_now = set(self.market_feed.dynamic_specs.keys())
         snapshot = await self.radar.scan(
             news_items=news_items,
@@ -2215,6 +2352,7 @@ class TradingEngine:
             llm_strategist=self.llm_strategist,
             promoted_symbols=promoted_now,
             max_discoveries=14,
+            sec_filings=live_sec_filings,
         )
 
         # Emit live cognition thoughts for top discoveries & active causal themes

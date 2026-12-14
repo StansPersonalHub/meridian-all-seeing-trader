@@ -242,6 +242,9 @@ class RiskState(BaseModel):
     circuit_breaker_tripped: bool = False
     kill_switch_active: bool = False
     status: RiskStatus = "NOMINAL"
+    vol_target_multiplier: float = 1.0
+    vol_posture: str = "Normal"
+    sector_exposures_pct: dict[str, float] = Field(default_factory=dict)
 
 
 class PerformanceMetrics(BaseModel):
@@ -332,6 +335,13 @@ class BotConfig(BaseModel):
     min_equity_dollar_volume_usd: float = 5_000_000.0
     min_equity_price_usd: float = 5.0
     equity_short_borrow_apr_pct: float = 1.5
+    max_sector_exposure_pct: float = 30.0
+    max_pair_correlation: float = 0.80
+    vix_vol_targeting_enabled: bool = True
+    earnings_blackout_hours: float = 24.0
+    fomc_blackout_enabled: bool = True
+    sec_filings_enabled: bool = True
+    relative_strength_enabled: bool = True
     auto_promote_discoveries: bool = True
     max_dynamic_symbols: int = 8
     strategy_weights: dict[str, float] = Field(

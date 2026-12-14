@@ -1125,6 +1125,14 @@ function renderTopRail() {
     riskBadge.textContent = text;
   }
 
+  const volEl = document.getElementById('rail-vol-posture');
+  if (volEl) {
+    const mult = Number(r?.vol_target_multiplier ?? 1.0);
+    const posture = r?.vol_posture || 'Normal';
+    volEl.textContent = `${mult.toFixed(2)}x · ${posture}`;
+    volEl.className = `subbar-value ${mult <= 0.55 ? 'neg' : mult < 0.99 ? 'gold' : ''}`.trim();
+  }
+
   const autoBtn = document.getElementById('btn-auto-toggle');
   const autoState = document.getElementById('auto-switch-state');
   const enabled = Boolean(c?.autonomous_enabled);

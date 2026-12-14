@@ -280,9 +280,13 @@ export class OculusGraphCanvas {
           .trim();
         const orderLabel = d.discovery_type === 'LLM_CONNECTION'
           ? 'LLM 2nd-order link'
-          : isDirect
-            ? '1st-order SEC match'
-            : '2nd-order supply chain';
+          : d.discovery_type === 'SEC_FORM4_CLUSTER'
+            ? 'Primary SEC Form 4'
+            : d.discovery_type === 'SEC_8K_EVENT'
+              ? 'Primary SEC Form 8-K'
+              : isDirect
+                ? '1st-order SEC match'
+                : '2nd-order supply chain';
         const item = {
           id: themeKey,
           type: 'Theme',

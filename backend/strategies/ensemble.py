@@ -84,6 +84,7 @@ class AlphaEnsemble:
         macro_context: MacroContext | None = None,
         ai_brain: MeridianAIBrain | None = None,
         record_ai_stats: bool = False,
+        relative_strength: dict[str, Any] | None = None,
     ) -> CompositeSignal:
         """Evaluate all 7 alpha agents and synthesize an AI-gated attributed ``CompositeSignal``."""
         cfg = config if config is not None else BotConfig()
@@ -202,6 +203,7 @@ class AlphaEnsemble:
                 symbol=symbol,
                 closes=closes,
                 btc_candles=btc_candles,
+                relative_strength=relative_strength if getattr(cfg, "relative_strength_enabled", True) else None,
             ),
         ]
 
@@ -902,6 +904,7 @@ class AlphaEnsemble:
         symbol: str,
         closes: np.ndarray,
         btc_candles: list[Candle] | None,
+        relative_strength: dict[str, Any] | None = None,
     ) -> tuple[str, float, float, str, dict[str, Any]]:
         n = closes.size
         is_crypto = symbol.endswith("-USD")
@@ -909,6 +912,11 @@ class AlphaEnsemble:
         is_non_spy_equity = (not is_crypto) and symbol.upper() != "SPY"
         bench_label = "BTC" if is_crypto else "SPY"
         mode_name = "btc_lead_lag" if is_crypto else "spy_lead_lag"
+
+        rs_score = float(relative_strength.get("rs_score", 0.0)) if isinstance(relative_strength, dict) else 0.0
+        rs_pct = float(relative_strength.get("rs_percentile", 50.0)) if isinstance(relative_strength, dict) else None
+        rs_tier = str(relative_strength.get("tier", "NEUTRAL")) if isinstance(relative_strength, dict) else None
+        rs_excess_1d = float(relative_strength.get("excess_1d_pct", 0.0)) if isinstance(relative_strength, dict) else 0.0
 
         if (is_alt_crypto or is_non_spy_equity) and btc_candles is not None and len(btc_candles) >= 16 and n >= 16:
             bench_c = np.fromiter((float(c.close) for c in btc_candles[-60:]), dtype=np.float64)
@@ -923,20 +931,30 @@ class AlphaEnsemble:
                 bench_vol = float(np.std(bench_rets, ddof=1)) if bench_rets.size >= 2 else 0.004
                 vol_scale = max(bench_vol * math.sqrt(5.0), 0.004)
 
-                # Catch-up lag + benchmark macro impulse alignment
+                # Catch-up lag + benchmark macro impulse alignment + Cross-Sectional Relative Strength
                 lag_5 = bench_ret_5 - own_ret_5
                 macro_impulse = 0.60 * bench_ret_5 + 0.40 * bench_ret_15
 
                 catchup_term = math.tanh(lag_5 / (1.5 * vol_scale))
                 macro_term = math.tanh(macro_impulse / (2.0 * vol_scale))
-                score = _clip(0.55 * catchup_term + 0.45 * macro_term, -1.0, 1.0)
+                lead_lag_score = _clip(0.55 * catchup_term + 0.45 * macro_term, -1.0, 1.0)
+                if rs_pct is not None:
+                    score = _clip(0.60 * lead_lag_score + 0.40 * rs_score, -1.0, 1.0)
+                else:
+                    score = lead_lag_score
 
                 impulse_strength = min(1.0, abs(bench_ret_5) / (2.0 * vol_scale) + 0.30 * abs(lag_5) / vol_scale)
-                confidence = _clip(0.26 + 0.56 * impulse_strength, 0.20, 0.90)
+                rs_conf_boost = 0.10 if rs_tier in ("LEADER", "LAGGARD") else 0.0
+                confidence = _clip(0.26 + 0.56 * impulse_strength + rs_conf_boost, 0.20, 0.92)
 
+                rs_note = (
+                    f" RS {rs_pct:.0f}th pct ({rs_tier} vs {bench_label}, {rs_excess_1d:+.2f}% 1d excess)."
+                    if rs_pct is not None
+                    else ""
+                )
                 rationale = (
                     f"{bench_label} 5b/15b impulse ({bench_ret_5 * 100:+.2f}%/{bench_ret_15 * 100:+.2f}%) vs "
-                    f"{symbol} ({own_ret_5 * 100:+.2f}%), catch-up gap {lag_5 * 100:+.2f}%."
+                    f"{symbol} ({own_ret_5 * 100:+.2f}%), catch-up gap {lag_5 * 100:+.2f}%.{rs_note}"
                 )
                 return (
                     "cross_asset",
@@ -953,6 +971,9 @@ class AlphaEnsemble:
                         "own_ret_5_pct": round(own_ret_5 * 100.0, 3),
                         "own_ret_15_pct": round(own_ret_15 * 100.0, 3),
                         "catchup_lag_pct": round(lag_5 * 100.0, 3),
+                        "rs_percentile": rs_pct,
+                        "rs_tier": rs_tier,
+                        "rs_excess_1d_pct": round(rs_excess_1d, 3),
                     },
                 )
 

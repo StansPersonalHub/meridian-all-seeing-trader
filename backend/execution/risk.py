@@ -22,6 +22,28 @@ class RiskManager:
         """Reset tracked session high-water drawdown."""
         self._max_drawdown_pct = 0.0
 
+    @staticmethod
+    def compute_vix_vol_multiplier(vix: float | None, enabled: bool = True) -> tuple[float, str]:
+        """Dynamic VIX portfolio volatility-targeting ('Cash is a Position' discipline).
+
+        - VIX < 20:       1.00x (Normal)
+        - 20 <= VIX < 25: 1.00x -> 0.70x linear taper (Cautious)
+        - 25 <= VIX < 32: 0.70x -> 0.45x linear taper (Defensive)
+        - VIX >= 32:      0.30x crisis sizing (Crisis Cash-First)
+        """
+        if not enabled or vix is None or vix <= 0.0:
+            return 1.0, "Normal"
+        v = float(vix)
+        if v < 20.0:
+            return 1.0, "Normal"
+        if v < 25.0:
+            mult = 1.0 - ((v - 20.0) / 5.0) * 0.30
+            return round(mult, 3), "Cautious"
+        if v < 32.0:
+            mult = 0.70 - ((v - 25.0) / 7.0) * 0.25
+            return round(mult, 3), "Defensive"
+        return 0.30, "Crisis Cash-First"
+
     def compute_position_size(
         self,
         nav: float,
@@ -32,17 +54,19 @@ class RiskManager:
         current_gross_exposure: float,
         config: BotConfig,
         fx_rate: float = 1.0,
+        vix: float | None = None,
     ) -> float:
-        """Compute risk-targeted base asset quantity using ATR stop distance and fractional Kelly scaling.
+        """Compute risk-targeted base asset quantity using ATR stop distance, fractional Kelly, and VIX vol-targeting.
 
         Formula (supports EUR account sizing USD-quoted instruments via ``fx_rate`` = USD per 1 account unit):
-            risk_budget_acct = nav * (risk_per_trade_pct / 100) * (0.65 + 0.55 * confidence)
+            vol_mult         = VIX volatility-target multiplier in [0.30, 1.00]
+            risk_budget_acct = nav * (risk_per_trade_pct / 100) * (0.65 + 0.55 * confidence) * vol_mult
             risk_budget_usd  = risk_budget_acct * fx_rate
             stop_distance    = max(|entry_price - stop_loss|, entry_price * 0.0035)
             raw_qty          = risk_budget_usd / stop_distance
 
         Notional (USD) is capped by:
-            1. Max single position notional (`nav * max_position_pct / 100 * fx_rate`)
+            1. Max single position notional (`nav * max_position_pct / 100 * vol_mult * fx_rate`)
             2. Remaining gross exposure headroom (`max(0, nav * max_gross_exposure_pct / 100 - current_gross_exposure) * fx_rate`)
             3. Available cash collateral buffer (`cash * 0.92 * fx_rate`)
 
@@ -57,8 +81,11 @@ class RiskManager:
         if risk_pct <= 0.0:
             return 0.0
 
-        # Fractional Kelly confidence multiplier spans [0.65, 1.20]
-        kelly_scale = 0.65 + 0.55 * confidence
+        vol_enabled = bool(getattr(config, "vix_vol_targeting_enabled", True))
+        vol_mult, _ = self.compute_vix_vol_multiplier(vix, enabled=vol_enabled)
+
+        # Fractional Kelly confidence multiplier spans [0.65, 1.20], scaled by live VIX posture
+        kelly_scale = (0.65 + 0.55 * confidence) * vol_mult
         risk_budget_acct = nav * risk_pct * kelly_scale
         risk_budget_usd = risk_budget_acct * safe_fx
 
@@ -66,7 +93,7 @@ class RiskManager:
         raw_qty = risk_budget_usd / stop_distance
         raw_notional_usd = raw_qty * entry_price
 
-        max_pos_notional_usd = nav * (max(0.0, float(config.max_position_pct)) / 100.0) * safe_fx
+        max_pos_notional_usd = nav * (max(0.0, float(config.max_position_pct)) / 100.0) * vol_mult * safe_fx
         max_gross_notional_acct = nav * (max(0.0, float(config.max_gross_exposure_pct)) / 100.0)
         remaining_headroom_usd = max(0.0, max_gross_notional_acct - max(0.0, current_gross_exposure)) * safe_fx
         cash_buffer_cap_usd = max(0.0, cash * CASH_COLLATERAL_BUFFER) * safe_fx
@@ -92,8 +119,10 @@ class RiskManager:
         kill_switch_active: bool,
         config: BotConfig,
         historical_max_drawdown_pct: float = 0.0,
+        vix: float | None = None,
+        sector_exposures_pct: dict[str, float] | None = None,
     ) -> RiskState:
-        """Evaluate portfolio-wide risk telemetry, drawdown circuit breaker, and operational status."""
+        """Evaluate portfolio-wide risk telemetry, drawdown circuit breaker, VIX posture, and operational status."""
         daily_pnl = nav - day_start_nav
         daily_pnl_pct = (daily_pnl / day_start_nav * 100.0) if day_start_nav > 0.0 else 0.0
 
@@ -120,6 +149,9 @@ class RiskManager:
         daily_limit = abs(float(config.daily_drawdown_limit_pct))
         circuit_breaker_tripped = daily_pnl_pct <= (-daily_limit + 1e-9)
 
+        vol_enabled = bool(getattr(config, "vix_vol_targeting_enabled", True))
+        vol_mult, vol_posture = self.compute_vix_vol_multiplier(vix, enabled=vol_enabled)
+
         daily_loss_pct = max(0.0, -daily_pnl_pct)
         if kill_switch_active or circuit_breaker_tripped:
             status: RiskStatus = "HALTED"
@@ -127,6 +159,7 @@ class RiskManager:
             daily_loss_pct >= 0.5 * daily_limit
             or current_drawdown_pct >= 0.5 * daily_limit
             or gross_exposure_pct >= 0.75 * float(config.max_gross_exposure_pct)
+            or vol_mult <= 0.55
         ):
             status = "CAUTION"
         else:
@@ -143,6 +176,9 @@ class RiskManager:
             circuit_breaker_tripped=circuit_breaker_tripped,
             kill_switch_active=kill_switch_active,
             status=status,
+            vol_target_multiplier=vol_mult,
+            vol_posture=vol_posture,
+            sector_exposures_pct=dict(sector_exposures_pct or {}),
         )
 
     def can_open_position(
@@ -153,8 +189,12 @@ class RiskManager:
         positions: dict[str, Position],
         config: BotConfig,
         nav: float | None = None,
+        sector_cluster: str | None = None,
+        current_sector_exposure: float = 0.0,
+        max_same_side_correlation: float = 0.0,
+        correlated_with_symbol: str | None = None,
     ) -> tuple[bool, str]:
-        """Pre-trade risk gate approving or rejecting a proposed new position."""
+        """Pre-trade risk gate enforcing exposure, sector concentration, and pairwise correlation limits."""
         if risk_state.kill_switch_active:
             return False, "Kill switch active — trading halted"
 
@@ -189,6 +229,24 @@ class RiskManager:
             return (
                 False,
                 f"Gross exposure cap exceeded ({projected_gross_pct:.1f}% > {config.max_gross_exposure_pct:.1f}%)",
+            )
+
+        # Sector Concentration Cap (prevents disguised single-sector bets like NVDA+AMD+ASML+MU)
+        max_sector_pct = float(getattr(config, "max_sector_exposure_pct", 30.0))
+        if sector_cluster and max_sector_pct > 0.0:
+            projected_sector_pct = (max(0.0, current_sector_exposure) + notional) / inferred_nav * 100.0
+            if projected_sector_pct > max_sector_pct + 1e-6:
+                return (
+                    False,
+                    f"Sector cap exceeded: {sector_cluster} would reach {projected_sector_pct:.1f}% > {max_sector_pct:.1f}% limit",
+                )
+
+        # Empirical Pairwise Correlation Cap (blocks stacking highly correlated same-side trades)
+        corr_limit = float(getattr(config, "max_pair_correlation", 0.80))
+        if max_same_side_correlation >= corr_limit and correlated_with_symbol:
+            return (
+                False,
+                f"Correlation cap: {symbol} has {max_same_side_correlation:.2f} return correlation with open {correlated_with_symbol} (>= {corr_limit:.2f})",
             )
 
         return True, "Approved"
