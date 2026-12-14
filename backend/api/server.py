@@ -391,7 +391,7 @@ async def download_verify_script() -> Response:
 @app.get("/api/experiment/audit-jsonl")
 async def download_audit_jsonl() -> Response:
     engine = get_engine()
-    chain_path = engine.experiment.chain_path
+    chain_path = engine.experiment.audit_chain_path
     content = chain_path.read_text(encoding="utf-8") if chain_path.exists() else ""
     return Response(
         content=content,
@@ -400,6 +400,27 @@ async def download_audit_jsonl() -> Response:
             "Content-Disposition": f'attachment; filename="{engine.experiment.experiment_id}_audit_chain.jsonl"'
         },
     )
+
+
+@app.get("/api/experiment/diagnostics")
+async def get_experiment_diagnostics() -> dict[str, Any]:
+    engine = get_engine()
+    return await engine.get_experiment_diagnostics()
+
+
+@app.get("/api/options-flow")
+async def get_options_flow() -> dict[str, Any]:
+    engine = get_engine()
+    return {
+        "enabled": bool(engine.config.options_flow_enabled),
+        "items": engine.options_flow.get_all_cached(),
+    }
+
+
+@app.post("/api/notifications/test")
+async def test_notification() -> dict[str, Any]:
+    engine = get_engine()
+    return await engine.send_test_notification()
 
 
 # ------------------------------------------------------------------

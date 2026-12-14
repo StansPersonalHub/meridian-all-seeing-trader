@@ -12,10 +12,12 @@ import logging
 import time
 from datetime import datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
 logger = logging.getLogger("meridian.event_calendar")
+NY_TZ = ZoneInfo("America/New_York")
 
 # Official Federal Reserve FOMC announcement dates (YYYY-MM-DD, decision at 19:00 UTC / 18:00 UTC DST)
 OFFICIAL_FOMC_DATES: tuple[str, ...] = (
@@ -44,7 +46,7 @@ YAHOO_CALENDAR_URL = "https://query2.finance.yahoo.com/v10/finance/quoteSummary/
 
 
 class EventCalendarGuard:
-    """Tracks upcoming corporate earnings & FOMC macro blackout windows."""
+    """Tracks upcoming corporate earnings, FOMC macro, and US opening/closing bell blackout windows."""
 
     CACHE_TTL_S = 12 * 3600.0  # Refresh earnings calendar at most every 12h per symbol
 
@@ -53,7 +55,7 @@ class EventCalendarGuard:
             timeout=timeout,
             follow_redirects=True,
             headers={
-                "User-Agent": "Mozilla/5.0 MeridianQuant/3.0",
+                "User-Agent": "Mozilla/5.0 MeridianQuant/4.0",
                 "Accept": "application/json",
             },
         )
@@ -104,6 +106,33 @@ class EventCalendarGuard:
         return earnings_ts
 
     @staticmethod
+    def is_opening_or_closing_bell_guard(
+        now: float | None = None,
+        opening_minutes: int = 15,
+        closing_minutes: int = 10,
+    ) -> tuple[bool, str]:
+        """Return (True, reason) during US equity opening-bell chaos (09:30-09:45 ET) or closing-auction imbalance (15:50-16:00 ET)."""
+        ts = now if now is not None else time.time()
+        dt_ny = datetime.fromtimestamp(ts, tz=NY_TZ)
+        if dt_ny.weekday() >= 5:
+            return False, ""
+        mins_since_midnight = dt_ny.hour * 60 + dt_ny.minute
+        open_start = 9 * 60 + 30  # 09:30 ET
+        close_end = 16 * 60       # 16:00 ET
+
+        if opening_minutes > 0 and open_start <= mins_since_midnight < (open_start + int(opening_minutes)):
+            return (
+                True,
+                f"Opening-bell volatility guard ({dt_ny.strftime('%H:%M')} ET — waiting for 09:{30 + int(opening_minutes):02d} ET auction settle)",
+            )
+        if closing_minutes > 0 and (close_end - int(closing_minutes)) <= mins_since_midnight < close_end:
+            return (
+                True,
+                f"Closing-auction imbalance guard ({dt_ny.strftime('%H:%M')} ET — blocking new entries in final {int(closing_minutes)}m before 16:00 ET close)",
+            )
+        return False, ""
+
+    @staticmethod
     def is_fomc_blackout(now: float | None = None, window_hours_before: float = 3.0, window_hours_after: float = 1.5) -> tuple[bool, str]:
         """Return (True, reason) if current UTC time is inside an official FOMC decision blackout window."""
         ts = now if now is not None else time.time()
@@ -125,8 +154,10 @@ class EventCalendarGuard:
         now: float | None = None,
         earnings_blackout_hours: float = 24.0,
         fomc_blackout_enabled: bool = True,
+        opening_bell_guard_minutes: int = 15,
+        closing_bell_guard_minutes: int = 10,
     ) -> tuple[bool, str]:
-        """Check whether a new entry should be blocked due to imminent earnings or FOMC decision."""
+        """Check whether a new entry should be blocked due to FOMC, US opening/closing bell chaos, or imminent earnings."""
         ts = now if now is not None else time.time()
 
         if fomc_blackout_enabled:
@@ -136,6 +167,14 @@ class EventCalendarGuard:
 
         if asset_class != "equity":
             return False, ""
+
+        bell_hit, bell_reason = self.is_opening_or_closing_bell_guard(
+            now=ts,
+            opening_minutes=opening_bell_guard_minutes,
+            closing_minutes=closing_bell_guard_minutes,
+        )
+        if bell_hit:
+            return True, bell_reason
 
         sym = symbol.strip().upper()
         cached = self._earnings_cache.get(sym)
@@ -155,13 +194,17 @@ class EventCalendarGuard:
         return False, ""
 
     def get_upcoming_blackouts(self, now: float | None = None, horizon_days: float = 5.0) -> list[dict[str, Any]]:
-        """Return upcoming earnings & FOMC blackout events within the next `horizon_days`."""
+        """Return upcoming earnings, FOMC, and active opening/closing bell blackout events."""
         ts = now if now is not None else time.time()
         items: list[dict[str, Any]] = []
 
         fomc_hit, fomc_reason = self.is_fomc_blackout(now=ts)
         if fomc_hit:
             items.append({"type": "FOMC", "symbol": "MACRO", "reason": fomc_reason, "active": True})
+
+        bell_hit, bell_reason = self.is_opening_or_closing_bell_guard(now=ts)
+        if bell_hit:
+            items.append({"type": "AUCTION_GUARD", "symbol": "US_EQUITIES", "reason": bell_reason, "active": True})
 
         for sym, rec in self._earnings_cache.items():
             e_ts = rec.get("earnings_ts")

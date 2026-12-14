@@ -71,6 +71,9 @@ const state = {
   aiBrain: null,
   memoryGraph: null,
   experiment: null,
+  diagnostics: null,
+  notifications: null,
+  optionsFlow: {},
   auditLog: [],
   auditLoading: false,
   ticks: {},
@@ -609,6 +612,9 @@ function applySnapshot(snap) {
   if (snap.ai_brain || snap.ai_status) state.aiBrain = snap.ai_brain || snap.ai_status;
   if (snap.memory_graph) state.memoryGraph = snap.memory_graph;
   if (snap.experiment || snap.experiment_status) state.experiment = snap.experiment || snap.experiment_status;
+  if (snap.diagnostics && typeof snap.diagnostics === 'object') state.diagnostics = snap.diagnostics;
+  if (snap.notifications && typeof snap.notifications === 'object') state.notifications = snap.notifications;
+  if (snap.options_flow && typeof snap.options_flow === 'object') state.optionsFlow = snap.options_flow;
   if (Array.isArray(snap.recent_audit_log) && snap.recent_audit_log.length) {
     state.auditLog = snap.recent_audit_log;
   }
@@ -3388,6 +3394,95 @@ function renderExperiment() {
 
   // 5. Audit Chain Table
   renderExperimentAuditLog();
+
+  // 6. v4.0 Institutional TCA, Self-Diagnostics & Live Alerts
+  const diag = state.diagnostics;
+  const tca = diag?.tca;
+  const notif = state.notifications;
+
+  const alertsBadge = document.getElementById('exp-alerts-status');
+  if (alertsBadge) {
+    const ch = [];
+    if (notif?.discord_configured) ch.push('Discord');
+    if (notif?.telegram_configured) ch.push('Telegram');
+    if (ch.length) {
+      alertsBadge.className = 'badge pos';
+      alertsBadge.textContent = `Alerts: ${ch.join(' + ')} (${notif?.sent_count || 0} sent)`;
+    } else {
+      alertsBadge.className = 'badge';
+      alertsBadge.textContent = 'Alerts: Local UI only';
+    }
+  }
+
+  if (tca) {
+    setText('tca-volume', fmtCcy(Number(tca.total_volume_traded || 0)));
+    setText('tca-slip-bps', `${Number(tca.avg_slippage_bps || 0).toFixed(2)} bps`);
+    setText('tca-fee-bps', `${Number(tca.avg_fee_bps || 0).toFixed(2)} bps`);
+    setText(
+      'tca-drag',
+      `${fmtCcy(Number(tca.total_execution_drag || 0))} (${Number(tca.drag_pct_of_capital || 0).toFixed(2)}%)`
+    );
+  }
+
+  const closedCnt = Number(diag?.closed_trades || 0);
+  setText('tca-closed-count', `${closedCnt} closed ${closedCnt === 1 ? 'trade' : 'trades'}`);
+
+  const optCount = Object.keys(state.optionsFlow || {}).length;
+  setText('tca-options-count', `Options flow: ${optCount} ${optCount === 1 ? 'equity' : 'equities'} cached`);
+
+  const agTbody = document.getElementById('tca-agent-tbody');
+  if (agTbody) {
+    const rows = Array.isArray(diag?.agent_attribution) ? diag.agent_attribution : [];
+    if (!rows.length) {
+      agTbody.innerHTML =
+        '<tr><td colspan="4" class="empty-state">Closed paper trades will populate per-agent attribution automatically.</td></tr>';
+    } else {
+      agTbody.innerHTML = rows
+        .map((r) => {
+          const pnl = Number(r.attributed_pnl || 0);
+          const cls = pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'secondary';
+          const meta = AGENTS_META.find((a) => a.key === r.agent);
+          return `
+            <tr>
+              <td>${escapeHtml(meta ? meta.name : r.agent)}</td>
+              <td class="right mono muted">${r.trades}</td>
+              <td class="right mono">${Number(r.win_rate_pct || 0).toFixed(1)}%</td>
+              <td class="right mono ${cls}">${fmtCcy(pnl, true)}</td>
+            </tr>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  const recsEl = document.getElementById('tca-recs-list');
+  if (recsEl) {
+    const recs = Array.isArray(diag?.recommendations) ? diag.recommendations : [];
+    if (recs.length) {
+      recsEl.innerHTML = recs
+        .map((r) => `<div class="tca-rec-item">${escapeHtml(r)}</div>`)
+        .join('');
+    }
+  }
+
+  const sessEl = document.getElementById('tca-session-chips');
+  if (sessEl) {
+    const sessions = Array.isArray(diag?.session_breakdown) ? diag.session_breakdown : [];
+    const sectors = Array.isArray(diag?.sector_breakdown) ? diag.sector_breakdown.slice(0, 4) : [];
+    const chips = [
+      ...sessions.map((s) => {
+        const pnl = Number(s.net_pnl || 0);
+        const cls = pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'secondary';
+        return `<span class="tca-session-chip"><span>${escapeHtml(s.session)}</span><strong class="mono ${cls}">${fmtCcy(pnl, true)}</strong></span>`;
+      }),
+      ...sectors.map((s) => {
+        const pnl = Number(s.net_pnl || 0);
+        const cls = pnl > 0 ? 'pos' : pnl < 0 ? 'neg' : 'secondary';
+        return `<span class="tca-session-chip"><span>${escapeHtml(s.sector)}</span><strong class="mono ${cls}">${fmtCcy(pnl, true)}</strong></span>`;
+      }),
+    ];
+    sessEl.innerHTML = chips.join('');
+  }
 }
 
 /* ==========================================================================
@@ -4499,6 +4594,20 @@ function wireEvents() {
     window.location.href = '/api/experiment/verify-script';
   });
   document.getElementById('btn-exp-verify-chain')?.addEventListener('click', verifyAuditChain);
+  document.getElementById('btn-exp-test-alert')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-exp-test-alert');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiPost('/api/notifications/test', {});
+      if (res?.status) state.notifications = res.status;
+      renderExperiment();
+      showToast(res?.message || (res?.ok ? 'Test alert sent.' : 'Alerts not configured.'), res?.ok ? 'success' : 'info');
+    } catch (err) {
+      showToast(`Alert test failed: ${err.message}`, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
 
   // New €5,000 Trial (2-click inline confirmation)
   document.getElementById('btn-exp-new-trial')?.addEventListener('click', async () => {

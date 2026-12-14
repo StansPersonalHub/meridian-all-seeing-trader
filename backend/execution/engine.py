@@ -111,14 +111,19 @@ class TradingEngine:
         self.RADAR_INTERVAL_S = 180.0
 
         from backend.data.event_calendar import EventCalendarGuard
+        from backend.data.options_flow import OptionsFlowAnalyzer
         from backend.data.sec_filings import SECFilingsScanner
         from backend.execution.alpaca_paper import AlpacaPaperClient
+        from backend.notifications.alerts import NotificationManager
 
         self.alpaca_paper = AlpacaPaperClient()
         self.market_feed.alpaca_client = self.alpaca_paper
         self.sec_filings = SECFilingsScanner()
         self.event_calendar = EventCalendarGuard()
+        self.options_flow = OptionsFlowAnalyzer()
+        self.notifier = NotificationManager()
         self.relative_strength: dict[str, dict[str, Any]] = {}
+        self._last_daily_summary_date: str = ""
 
         self.config: BotConfig = BotConfig()
         self.signals: dict[str, CompositeSignal] = {}
@@ -508,6 +513,8 @@ class TradingEngine:
             self.alpaca_paper.close,
             self.sec_filings.close,
             self.event_calendar.close,
+            self.options_flow.close,
+            self.notifier.close,
         ):
             try:
                 await closer()
@@ -579,7 +586,11 @@ class TradingEngine:
                 logger.warning("Error in _news_loop: %s", exc)
 
     async def _macro_and_htf_loop(self) -> None:
-        """Refresh 15m/1h higher-timeframe candles, live macro context, and cached equity earnings calendar."""
+        """Refresh 15m/1h higher-timeframe candles, live macro context, cached equity earnings, options flow, and daily close brief."""
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        ny_tz = ZoneInfo("America/New_York")
         while self._running:
             await asyncio.sleep(self.MACRO_HTF_INTERVAL_S)
             try:
@@ -595,6 +606,34 @@ class TradingEngine:
                         *(self.event_calendar.refresh_earnings_for_symbol(sym) for sym in eq_syms[:18]),
                         return_exceptions=True,
                     )
+                # Refresh cached US-equity options flow & IV skew (15m cache per symbol, ultra-light)
+                if eq_syms and getattr(self.config, "options_flow_enabled", True):
+                    await asyncio.gather(
+                        *(self.options_flow.refresh_symbol(sym) for sym in eq_syms[:12]),
+                        return_exceptions=True,
+                    )
+                # Automated Daily Close Brief once per US trading day after 16:05 America/New_York
+                if getattr(self.config, "notifications_enabled", True) and self.notifier.is_configured:
+                    dt_ny = datetime.now(tz=ny_tz)
+                    today_ny = dt_ny.strftime("%Y-%m-%d")
+                    mins_ny = dt_ny.hour * 60 + dt_ny.minute
+                    if dt_ny.weekday() < 5 and mins_ny >= (16 * 60 + 5) and self._last_daily_summary_date != today_ny:
+                        self._last_daily_summary_date = today_ny
+                        async with self._state_lock:
+                            m = self.broker.get_metrics()
+                            open_cnt = len(self.broker.positions)
+                        _, _, latest_hash = self.experiment.verify_chain()
+                        await self.notifier.notify_daily_summary(
+                            experiment_id=self.experiment.experiment_id,
+                            nav=m.nav,
+                            total_pnl=m.total_pnl,
+                            total_return_pct=m.total_return_pct,
+                            win_rate_pct=m.win_rate_pct,
+                            closed_trades=m.closed_trades,
+                            open_positions=open_cnt,
+                            latest_hash=latest_hash,
+                            currency=self.broker.currency,
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -818,6 +857,19 @@ class TradingEngine:
                         expected_edge_bps=sig.expected_edge_bps if sig else 0.0,
                     )
                 )
+                self._schedule_alert(
+                    self.notifier.notify_trade_closed(
+                        symbol=tr.symbol,
+                        side=tr.side,
+                        action=tr.action,
+                        fill_price=tr.fill_price,
+                        realized_pnl=tr.realized_pnl,
+                        realized_pnl_pct=tr.realized_pnl_pct,
+                        hold_seconds=tr.hold_seconds,
+                        nav=self.broker.get_nav(),
+                        currency=self.broker.currency,
+                    )
+                )
 
             if ai_learned:
                 self._persist_ai_brain()
@@ -894,13 +946,15 @@ class TradingEngine:
                             )
                             continue
 
-                    # Institutional Earnings & FOMC Macro Blackout Guard (prevents binary overnight gap risk)
+                    # Institutional Earnings, FOMC & US Opening/Closing Bell Blackout Guard
                     is_blackout, blackout_reason = self.event_calendar.check_entry_blackout(
                         symbol=sym,
                         asset_class=spec.asset_class,
                         now=now,
                         earnings_blackout_hours=float(self.config.earnings_blackout_hours),
                         fomc_blackout_enabled=bool(self.config.fomc_blackout_enabled),
+                        opening_bell_guard_minutes=int(getattr(self.config, "opening_bell_guard_minutes", 15)),
+                        closing_bell_guard_minutes=int(getattr(self.config, "closing_bell_guard_minutes", 10)),
                     )
                     if is_blackout:
                         self._append_decision(
@@ -1309,7 +1363,37 @@ class TradingEngine:
         )
         if spec.asset_class == "equity" and self.alpaca_paper.is_configured:
             self._schedule_alpaca_paper_mirror(sym, side, qty, trade.id)
+        self._schedule_alert(
+            self.notifier.notify_trade_opened(
+                symbol=sym,
+                side=side,
+                qty=qty,
+                fill_price=trade.fill_price,
+                stop_loss=sig.stop_loss,
+                take_profit=sig.take_profit,
+                slippage_bps=trade.slippage_bps,
+                why=sig.ai_thesis or sig.rationale or f"Autonomous {side} entry",
+                vol_mult=risk_state.vol_target_multiplier,
+            )
+        )
         return trade
+
+    def _schedule_alert(self, coro: Any) -> None:
+        """Fire-and-forget async notification dispatch that never blocks trading and never leaks unawaited coroutines."""
+        if not (getattr(self.config, "notifications_enabled", True) and self.notifier.is_configured):
+            try:
+                coro.close()
+            except Exception:
+                pass
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(coro)
+        except RuntimeError:
+            try:
+                coro.close()
+            except Exception:
+                pass
 
     def _schedule_alpaca_paper_mirror(self, symbol: str, side: str, qty: float, trade_id: str) -> None:
         """Fire-and-forget paper order mirror to Alpaca Paper API + SHA-256 audit chain."""
@@ -1486,6 +1570,13 @@ class TradingEngine:
                 llm_active=self.llm_strategist.is_active,
             )
             exp_status = self.experiment.get_status(metrics=metrics, ticks=ticks, risk=risk)
+            from backend.experiment.diagnostics import compute_tca_and_diagnostics
+
+            diagnostics = compute_tca_and_diagnostics(
+                trades=self.broker.trades,
+                initial_capital=self.broker.initial_capital,
+                currency=self.broker.currency,
+            )
 
         return {
             "type": "state_snapshot",
@@ -1501,6 +1592,9 @@ class TradingEngine:
             "macro": macro.model_dump(),
             "ai_brain": ai_status.model_dump(),
             "experiment": exp_status.model_dump(),
+            "diagnostics": diagnostics,
+            "notifications": self.notifier.get_status(),
+            "options_flow": self.options_flow.get_all_cached(),
             "alpaca_paper": self.alpaca_paper.get_status(),
             "sec_filings_stats": dict(self.sec_filings.last_scan_stats),
             "upcoming_blackouts": self.event_calendar.get_upcoming_blackouts(now=now),
@@ -1936,6 +2030,15 @@ class TradingEngine:
             risk_dump = self._current_risk_state_unlocked().model_dump()
             closed_dump = [t.model_dump() for t in closed_trades]
 
+        if activate:
+            self._schedule_alert(
+                self.notifier.send_alert(
+                    title="KILL SWITCH ACTIVATED · All Paper Positions Flattened",
+                    body=f"Emergency kill switch halted autonomous execution and liquidated `{len(closed_dump)}` open paper position(s).",
+                    level="neg",
+                )
+            )
+
         await self.broadcast_snapshot()
         return {"ok": True, "closed_trades": closed_dump, "risk": risk_dump}
 
@@ -2076,6 +2179,38 @@ class TradingEngine:
                 trades=trades,
             )
 
+    async def get_experiment_diagnostics(self) -> dict[str, Any]:
+        """Return institutional Transaction-Cost Analysis (TCA) & self-diagnostic attribution."""
+        from backend.experiment.diagnostics import compute_tca_and_diagnostics
+
+        async with self._state_lock:
+            return compute_tca_and_diagnostics(
+                trades=self.broker.trades,
+                initial_capital=self.broker.initial_capital,
+                currency=self.broker.currency,
+            )
+
+    async def send_test_notification(self) -> dict[str, Any]:
+        """Send a safe PAPER-ONLY verification alert to configured Discord/Telegram channels."""
+        if not self.notifier.is_configured:
+            return {
+                "ok": False,
+                "status": self.notifier.get_status(),
+                "message": "Set DISCORD_WEBHOOK_URL or TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID before starting Meridian to enable live phone alerts.",
+            }
+        async with self._state_lock:
+            m = self.broker.get_metrics()
+        ok = await self.notifier.send_alert(
+            title=f"Meridian Test Alert · {self.experiment.experiment_id}",
+            body=f"Live alert channel verified. Current Paper NAV: `{m.currency} {m.nav:,.2f}` ({m.total_return_pct:+.2f}%).",
+            level="gold",
+        )
+        return {
+            "ok": ok,
+            "status": self.notifier.get_status(),
+            "message": "Test alert delivered." if ok else f"Delivery failed: {self.notifier.last_error or 'network error'}",
+        }
+
     async def get_ai_status(self) -> AIBrainStatus:
         """Return live Meridian AI Brain Bayesian telemetry and LLM overlay status."""
         async with self._state_lock:
@@ -2144,7 +2279,7 @@ class TradingEngine:
             broker_fx = self.broker.eur_usd_rate
         eur_usd_rate = macro.eur_usd_rate if macro.eur_usd_rate > 0.0 else broker_fx
 
-        return await research_engine.analyze(
+        dossier = await research_engine.analyze(
             sym,
             signal=sig,
             news_engine=self.news_engine,
@@ -2154,6 +2289,14 @@ class TradingEngine:
             nav_eur=nav_eur,
             force_refresh=force_refresh,
         )
+        if "-" not in sym and getattr(self.config, "options_flow_enabled", True):
+            try:
+                opt = await self.options_flow.refresh_symbol(sym)
+                if opt is not None:
+                    dossier["options_flow"] = opt
+            except Exception:
+                pass
+        return dossier
 
     async def get_deep_research_report(
         self,
@@ -2355,7 +2498,7 @@ class TradingEngine:
             sec_filings=live_sec_filings,
         )
 
-        # Emit live cognition thoughts for top discoveries & active causal themes
+        # Emit live cognition thoughts & optional Telegram/Discord alert for top discoveries
         for disc in snapshot.get("discoveries", [])[:5]:
             dir_phrase = "bullish Long" if disc["direction"] == "LONG" else "bearish Short"
             self._emit_thought(
@@ -2367,6 +2510,19 @@ class TradingEngine:
                 metrics={"price": disc.get("price"), "chg_1d": disc.get("change_1d_pct")},
                 dedupe_s=1800.0,
             )
+            if (
+                disc.get("is_liquid", True)
+                and "Form 4" in str(disc.get("theme", ""))
+                and float(disc.get("conviction_score", 0.0)) >= 68.0
+            ):
+                self._schedule_alert(
+                    self.notifier.notify_sec_insider_cluster(
+                        symbol=disc["symbol"],
+                        company_name=disc.get("company_name") or disc["symbol"],
+                        cluster_count=max(2, int(disc.get("mention_count", 2))),
+                        price=float(disc.get("price") or 0.0),
+                    )
+                )
 
         # Auto-promote high-conviction hidden gems into the live autonomous trading pool
         if self.config.auto_promote_discoveries:

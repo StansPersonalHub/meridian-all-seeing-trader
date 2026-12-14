@@ -722,14 +722,23 @@ class ExperimentTracker:
         for trd in trades:
             action_counts[trd.action] = action_counts.get(trd.action, 0) + 1
 
+        from backend.experiment.diagnostics import compute_tca_and_diagnostics
+
+        diagnostics = compute_tca_and_diagnostics(
+            trades=trades,
+            initial_capital=self.initial_capital,
+            currency=self.currency,
+        )
+
         return {
-            "report_version": "2.0",
+            "report_version": "4.0",
             "generated_at": now,
             "generated_at_utc": _fmt_utc(now),
             "experiment": status.model_dump(),
             "performance": metrics.model_dump(),
             "risk": risk.model_dump(),
             "ai_brain": ai_dict,
+            "diagnostics": diagnostics,
             "benchmarks": {
                 "spy_benchmark_return_pct": spy_ret,
                 "alpha_vs_spy_pct": round(strat_ret - spy_ret, 4),
@@ -965,6 +974,33 @@ class ExperimentTracker:
                     f"{ccy}{trd.fee_usd:,.2f} |"
                 )
             lines.append("")
+
+        diag = report.get("diagnostics") or {}
+        tca = diag.get("tca") or {}
+        if tca:
+            lines.extend(
+                [
+                    "---",
+                    "",
+                    "## 6b. Transaction-Cost Analysis (TCA) & Self-Diagnostics",
+                    "",
+                    "| TCA Metric | Value |",
+                    "| :--- | ---: |",
+                    f"| **Total Volume Traded** | {ccy}{tca.get('total_volume_traded', 0.0):,.2f} |",
+                    f"| **Weighted Avg Slippage** | {tca.get('avg_slippage_bps', 0.0):.2f} bps |",
+                    f"| **Effective Fee Rate** | {tca.get('avg_fee_bps', 0.0):.2f} bps |",
+                    f"| **Total Execution Drag (Fees + Est. Slippage)** | {ccy}{tca.get('total_execution_drag', 0.0):,.2f} ({tca.get('drag_pct_of_capital', 0.0):.3f}% of capital) |",
+                    f"| **Gross vs Net Realized P&L** | {ccy}{tca.get('gross_realized_pnl', 0.0):+,.2f} / {ccy}{tca.get('net_realized_pnl', 0.0):+,.2f} |",
+                    "",
+                ]
+            )
+            recs = diag.get("recommendations") or []
+            if recs:
+                lines.append("### Data-Driven Diagnostic Notes")
+                lines.append("")
+                for r in recs:
+                    lines.append(f"- {r}")
+                lines.append("")
 
         lines.extend(
             [

@@ -10,7 +10,7 @@
     href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/css/styles.css" />
+  <link rel="stylesheet" href="/static/css/styles.css?v=4.0" />
 </head>
 <body>
   <div class="terminal-shell">
@@ -987,6 +987,88 @@
               </div>
             </div>
           </div>
+
+          <!-- Transaction-Cost Analysis (TCA), Self-Diagnostics & Live Alerts Panel -->
+          <div class="panel exp-tca-panel">
+            <div class="panel-header">
+              <div class="panel-title-stack">
+                <span class="panel-title">
+                  <span data-icon="sliders" data-icon-size="14" class="gold"></span>
+                  <span>Transaction-Cost Analysis (TCA) &amp; Self-Diagnostics</span>
+                </span>
+                <span class="panel-subtitle">Live execution drag, per-agent expectancy, session attribution &amp; alert routing</span>
+              </div>
+              <div class="exp-alerts-controls">
+                <span id="exp-alerts-status" class="badge">Alerts: Local only</span>
+                <button id="btn-exp-test-alert" class="btn btn-sm" type="button">
+                  <span data-icon="activity" data-icon-size="13"></span>
+                  <span>Test alert</span>
+                </button>
+              </div>
+            </div>
+            <div class="panel-body exp-tca-body">
+              <div class="tca-kpi-strip">
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Total volume traded</span>
+                  <span id="tca-volume" class="mini-kpi-val mono">€0.00</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Weighted avg slippage</span>
+                  <span id="tca-slip-bps" class="mini-kpi-val mono">0.00 bps</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Effective fee rate</span>
+                  <span id="tca-fee-bps" class="mini-kpi-val mono">0.00 bps</span>
+                </div>
+                <div class="mini-kpi">
+                  <span class="mini-kpi-label">Total execution drag</span>
+                  <span id="tca-drag" class="mini-kpi-val mono gold">€0.00 (0.00%)</span>
+                </div>
+              </div>
+
+              <div class="tca-split-grid">
+                <div class="tca-col">
+                  <div class="exp-subhead">
+                    <span class="exp-subhead-title">Per-agent realized attribution</span>
+                    <span id="tca-closed-count" class="mono muted">0 closed trades</span>
+                  </div>
+                  <div class="table-scroll">
+                    <table class="data-table compact-table">
+                      <thead>
+                        <tr>
+                          <th>Agent</th>
+                          <th class="right">Trades</th>
+                          <th class="right">Win rate</th>
+                          <th class="right">Attributed P&amp;L</th>
+                        </tr>
+                      </thead>
+                      <tbody id="tca-agent-tbody">
+                        <tr>
+                          <td colspan="4" class="empty-state">Closed paper trades will populate per-agent attribution automatically.</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                <div class="tca-col">
+                  <div class="exp-subhead">
+                    <span class="exp-subhead-title">Self-diagnostic notes &amp; active guards</span>
+                    <span id="tca-options-count" class="mono muted">Options flow: 0 cached</span>
+                  </div>
+                  <div id="tca-recs-list" class="tca-recs-list">
+                    <div class="tca-rec-item">Sample size building (0/30 closed trades): keep parameters frozen until &gt;= 30 closed trades before tuning.</div>
+                  </div>
+                  <div id="tca-session-chips" class="tca-chip-row"></div>
+                  <div class="tca-guard-strip">
+                    <span class="badge pos">Open/Close Bell Guard · 09:30–09:45 &amp; 15:50–16:00 ET</span>
+                    <span class="badge pos">FOMC &amp; 24h Earnings Blackout</span>
+                    <span class="badge gold">VIX Vol-Targeting &amp; 30% Sector Cap</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- ==============================================================
@@ -1519,6 +1601,6 @@
   <!-- Quiet Toast Notification Container -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script type="module" src="/static/js/app.js"></script>
+  <script type="module" src="/static/js/app.js?v=4.0"></script>
 </body>
 </html>

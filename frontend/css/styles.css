@@ -4538,3 +4538,97 @@ a {
   color: var(--text-secondary);
   line-height: 1.4;
 }
+
+/* ==========================================================================
+   v4.0 Institutional TCA, Self-Diagnostics & Live Alerts Panel
+   ========================================================================== */
+
+.exp-tca-panel {
+  margin-top: 14px;
+}
+
+.exp-alerts-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.exp-tca-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tca-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.tca-split-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.tca-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tca-recs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tca-rec-item {
+  padding: 9px 11px;
+  border-radius: 8px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--accent-gold);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.tca-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.tca-session-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-elevated);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.tca-guard-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (max-width: 1100px) {
+  .tca-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tca-split-grid {
+    grid-template-columns: 1fr;
+  }
+}

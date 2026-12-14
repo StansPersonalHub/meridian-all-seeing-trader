@@ -340,8 +340,12 @@ class BotConfig(BaseModel):
     vix_vol_targeting_enabled: bool = True
     earnings_blackout_hours: float = 24.0
     fomc_blackout_enabled: bool = True
+    opening_bell_guard_minutes: int = 15
+    closing_bell_guard_minutes: int = 10
     sec_filings_enabled: bool = True
     relative_strength_enabled: bool = True
+    options_flow_enabled: bool = True
+    notifications_enabled: bool = True
     auto_promote_discoveries: bool = True
     max_dynamic_symbols: int = 8
     strategy_weights: dict[str, float] = Field(
